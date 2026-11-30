@@ -9,10 +9,12 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from app.datastore import SourceFile, write
 from app.enums import DatasetKind, DatasetStatus, FeatureType, VariableRole
-from app.models import Dataset, Parameter, Partition, Variable
-from app.partitions import partitions_between, write_partition
-from app.storage import zarr_dir
+from app.inspection import utc_datetime
+from app.models import Dataset, Parameter, Variable
+from app.partitions import read_file
+from app.repos import BRANCH, open_or_create_repo
 
 UNIX_UNITS = "seconds since 1970-01-01 00:00:00"
 DEC_31 = 1_703_980_800  # 2023-12-31 00:00:00 UTC
@@ -67,33 +69,20 @@ async def add_variable(
 
 
 async def build(
-  session, dataset: Dataset, variables: list[Variable], layouts: dict[int | None, list[Path]], feature_type=FeatureType.time_series
+  session, dataset: Dataset, variables: list[Variable], paths: list[Path], feature_type=FeatureType.time_series, depths: list[float] | None = None
 ) -> None:
-  """
-  Writes the files to one store per year and depth layout (`None` for a dataset without depth), and points the partitions at them,
-  like a sync does.
-  """
-  partitions = []
-  for layout, paths in layouts.items():
-    for year in range(2023, 2025):
-      store = f"{year}/1" if layout is None else f"{year}/{layout}/1"
-      written = write_partition(paths, variables, feature_type, year, zarr_dir(dataset.id) / store)
-      if written.rows:
-        partitions.append(
-          Partition(
-            dataset_id=dataset.id,
-            year=year,
-            layout=layout,
-            path=store,
-            rows=written.rows,
-            time_start=written.time_start,
-            time_end=written.time_end,
-            depth_min=written.depth_min,
-            depth_max=written.depth_max,
-          )
-        )
-  session.add_all(partitions)
-  dataset.time_start, dataset.time_end = min(p.time_start for p in partitions), max(p.time_end for p in partitions)
+  """Writes the files to the dataset's repository and points the dataset at the snapshot, like a sync does."""
+  files = []
+  for path in paths:
+    times = read_file(path, variables, feature_type)["time"].values
+    files.append(SourceFile(path=path, time_start=utc_datetime(times.min()), time_end=utc_datetime(times.max())))
+
+  repo = open_or_create_repo(dataset.id)
+  writer = repo.writable_session(BRANCH)
+  written = write(writer, files, variables, feature_type, None if depths is None else np.asarray(depths))
+  dataset.snapshot_id = writer.commit("build")
+  dataset.time_start, dataset.time_end = written.time_start, written.time_end
+  dataset.depth_min, dataset.depth_max = written.depth_min, written.depth_max
   session.add(dataset)
   await session.commit()
 
@@ -103,7 +92,6 @@ async def time_series(session, filesystem, tmp_path) -> TimeSeries:
   """A built weather station dataset with two files: Dec 31 2023 to Jan 1 2024, and Jan 3 2024. Two partitions, 2023 and 2024."""
   rng = np.random.default_rng(0)
   paths = [netcdf(tmp_path / "a.nc", DEC_31, 288, rng), netcdf(tmp_path / "b.nc", JAN_3, 144, rng)]
-  assert partitions_between(datetime.fromtimestamp(DEC_31, UTC), datetime.fromtimestamp(JAN_3, UTC)) == [2023, 2024]
 
   parameter = Parameter(name="Air temperature")
   session.add(parameter)
@@ -116,7 +104,7 @@ async def time_series(session, filesystem, tmp_path) -> TimeSeries:
     "wind_speed": await add_variable(session, dataset, "wind_speed", "ws", VariableRole.data, unit="m s-1"),
     "temperature_qual": await add_variable(session, dataset, "temperature_qual", "temp_qual", VariableRole.flag, flag_for="temperature"),
   }
-  await build(session, dataset, list(variables.values()), {None: paths})
+  await build(session, dataset, list(variables.values()), paths)
 
   source = xr.concat([xr.open_dataset(path).load() for path in paths], dim="time")
   return TimeSeries(dataset=dataset, variables=variables, source=source)
@@ -324,11 +312,11 @@ async def test_invalid_request_with_matching_etag(client, time_series):
   assert response.status_code == 400
 
 
-# A thermistor chain (timeSeriesProfile) that was redeployed with other depths: two depth layouts
+# A thermistor chain (timeSeriesProfile) that was redeployed with other depths
 
 
-LAYOUT_1 = [0.5, 1.0, 2.0]
-LAYOUT_2 = [0.5, 1.5, 2.0, 3.0]
+DEPTHS_1 = [0.5, 1.0, 2.0]  # Dec 31 2023 to Jan 1 2024
+DEPTHS_2 = [0.5, 1.5, 2.0, 3.0]  # Jan 3 2024
 ALL_DEPTHS = [0.5, 1.0, 1.5, 2.0, 3.0]
 
 
@@ -354,12 +342,12 @@ def profile_netcdf(path: Path, start: int, steps: int, depths: list[float], rng:
 @pytest.fixture
 async def thermistor_chain(session, filesystem, tmp_path) -> TimeSeries:
   """
-  Layout 1 from Dec 31 2023 to Jan 1 2024, with the temperature stored as (depth, time). Layout 2 on Jan 3 2024, with other depths.
-  Three partitions: 2023 and 2024 of layout 1, 2024 of layout 2.
+  `DEPTHS_1` from Dec 31 2023 to Jan 1 2024, with the temperature stored as (depth, time). `DEPTHS_2` on Jan 3 2024. The store has
+  one depth axis with all of them.
   """
   rng = np.random.default_rng(2)
-  a = profile_netcdf(tmp_path / "a.nc", DEC_31, 288, LAYOUT_1, rng, depth_first=True)
-  b = profile_netcdf(tmp_path / "b.nc", JAN_3, 144, LAYOUT_2, rng)
+  a = profile_netcdf(tmp_path / "a.nc", DEC_31, 288, DEPTHS_1, rng, depth_first=True)
+  b = profile_netcdf(tmp_path / "b.nc", JAN_3, 144, DEPTHS_2, rng)
 
   dataset = await add_dataset(session, feature_type=FeatureType.time_series_profile)
   variables = {
@@ -368,7 +356,7 @@ async def thermistor_chain(session, filesystem, tmp_path) -> TimeSeries:
     "temperature": await add_variable(session, dataset, "temperature", "temp", VariableRole.data, unit="degC", dimensions=["time", "depth"]),
     "surface_temperature": await add_variable(session, dataset, "surface_temperature", "surfacetemp", VariableRole.data, unit="degC"),
   }
-  await build(session, dataset, list(variables.values()), {1: [a], 2: [b]}, FeatureType.time_series_profile)
+  await build(session, dataset, list(variables.values()), [a, b], FeatureType.time_series_profile, ALL_DEPTHS)
 
   # the files joined on all their depths, NaN where a file has no such depth
   files = [xr.open_dataset(path).load().transpose("time", "depth") for path in [a, b]]
@@ -377,7 +365,7 @@ async def thermistor_chain(session, filesystem, tmp_path) -> TimeSeries:
 
 
 async def test_profile_values_match_the_source_files(client, thermistor_chain):
-  """The golden test for a timeSeriesProfile, with random time windows and depth ranges, across the change of depth layout."""
+  """The golden test for a timeSeriesProfile, with random time windows and depth ranges, across the change of depths."""
   source = thermistor_chain.source
   times = source.time.values
   rng = np.random.default_rng(3)
@@ -389,9 +377,8 @@ async def test_profile_values_match_the_source_files(client, thermistor_chain):
     assert response.status_code == 200, params
     body = response.json()
 
-    # the depths of the layouts the window touches: layout 1 has the first 288 time steps, layout 2 the rest
-    depths = sorted(set(LAYOUT_1 if first < 288 else []) | set(LAYOUT_2 if last >= 288 else []))
-    depths = [depth for depth in depths if depth_min <= depth <= depth_max]
+    # every depth of the dataset in the depth range, whichever time steps the window has
+    depths = [depth for depth in ALL_DEPTHS if depth_min <= depth <= depth_max]
     expected = source.isel(time=slice(first, last + 1)).sel(depth=depths)
 
     assert body["coordinates"]["time"]["values"] == [iso(time) for time in expected.time.values], params
@@ -413,27 +400,28 @@ async def test_profile_shape(client, thermistor_chain):
   }
   assert (body["query"]["depth_min"], body["query"]["depth_max"]) == (None, None)
 
-  # a depth that a layout doesn't have is null at its time steps: 1.0 m in layout 2, 3.0 m in layout 1
+  # a depth that a file doesn't have is null at its time steps: 1.0 m from Jan 3, 3.0 m before
   temperature = np.array(body["variables"]["temperature"]["values"], dtype="float64")
   assert np.isnan(temperature[288:, ALL_DEPTHS.index(1.0)]).all()
   assert np.isnan(temperature[:288, ALL_DEPTHS.index(3.0)]).all()
 
 
-async def test_one_layout_has_only_its_depths(client, thermistor_chain):
+async def test_every_depth_even_without_values_in_the_window(client, thermistor_chain):
   response = await get_data(client, thermistor_chain.dataset.id, start="2024-01-03", variables="temperature")
   assert response.status_code == 200
   body = response.json()
-  assert body["coordinates"]["depth"]["values"] == LAYOUT_2
-  assert len(body["variables"]["temperature"]["values"][0]) == len(LAYOUT_2)
+  assert body["coordinates"]["depth"]["values"] == ALL_DEPTHS
+  temperature = np.array(body["variables"]["temperature"]["values"], dtype="float64")
+  assert np.isnan(temperature[:, ALL_DEPTHS.index(1.0)]).all()  # 1.0 m had no sensor from Jan 3
 
 
 async def test_depth_range(client, thermistor_chain):
   response = await get_data(client, thermistor_chain.dataset.id, depth_min=1, depth_max=2, end="2023-12-31T00:00:00Z")
   assert response.status_code == 200
   body = response.json()
-  assert body["coordinates"]["depth"]["values"] == [1.0, 2.0]  # 1.5 m is only in layout 2, which starts later
+  assert body["coordinates"]["depth"]["values"] == [1.0, 1.5, 2.0]  # 1.5 m only has values from Jan 3, null before
   assert (body["query"]["depth_min"], body["query"]["depth_max"]) == (1, 2)
-  expected = thermistor_chain.source.isel(time=[0]).sel(depth=[1.0, 2.0]).temp.values
+  expected = thermistor_chain.source.isel(time=[0]).sel(depth=[1.0, 1.5, 2.0]).temp.values
   assert body["variables"]["temperature"]["values"] == nulls(expected)
 
 
@@ -534,8 +522,8 @@ async def test_binary_without_data(client, thermistor_chain):
   response = await get_data(client, thermistor_chain.dataset.id, format="binary", start="2030-01-01", variables="temperature")
   assert response.status_code == 200
   header, arrays = decode(response.content)
-  assert (arrays["time"].shape, arrays["depth"].shape) == ((0,), (0,))  # no data in the time range, so no depths either
-  assert header["variables"]["temperature"]["values"]["shape"] == [0, 0]
+  assert (arrays["time"].shape, arrays["depth"].shape) == ((0,), (len(ALL_DEPTHS),))  # no time steps, but the dataset's depths
+  assert header["variables"]["temperature"]["values"]["shape"] == [0, len(ALL_DEPTHS)]
 
 
 # the CSV format

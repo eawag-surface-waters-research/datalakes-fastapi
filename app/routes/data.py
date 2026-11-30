@@ -3,7 +3,6 @@ import io
 import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Annotated, Any
 
 import numpy as np
@@ -13,13 +12,13 @@ from sqlmodel import col, select
 from app.database import SessionDep
 from app.enums import DataFormat, DatasetKind, FeatureType, VariableRole
 from app.errors import ApiError, ErrorResponse, not_found
-from app.models import Dataset, Parameter, Partition, Variable
+from app.models import Dataset, Parameter, Variable
 from app.openapi import PUBLIC_TAG
 from app.params import parse_time_range
 from app.partitions import depth_variable
 from app.reading import Data, in_read_pool, read_data
+from app.repos import snapshot_store
 from app.schemas.data import DataResponse
-from app.storage import zarr_dir
 
 router = APIRouter(tags=["Data"])
 
@@ -166,9 +165,9 @@ async def get_data(
   `ETag` header.
 
   - `timeSeries`: variables have the dimension `time`.
-  - `timeSeriesProfile`: variables have the dimensions `time` and `depth`, or only `time` (e.g. a surface temperature). If the depths
-    changed during the period (a thermistor chain with more sensors, say), `depth` holds all the depths that occur, and a value is `null`
-    where that depth had no sensor at that time.
+  - `timeSeriesProfile`: variables have the dimensions `time` and `depth`, or only `time` (e.g. a surface temperature). `depth` holds
+    every depth the dataset has had within `depth_min` and `depth_max`. If the depths changed over time (a thermistor chain with more
+    sensors, say), a value is `null` where that depth had no sensor at that time.
   - `profile` datasets can't be read yet (501).
 
   A time range without data returns empty arrays. Missing values are `null`.
@@ -197,10 +196,10 @@ async def get_data(
     raise not_found("Dataset", dataset_id)
   if dataset.kind == DatasetKind.link:
     raise ApiError(404, "link_dataset", f"Dataset {dataset_id} is a link dataset. Its data is at {dataset.external_url}")
-  if dataset.time_start is None or dataset.time_end is None:
-    raise ApiError(404, "no_data", f"Dataset {dataset_id} has no data yet. Sync it first.")
   if dataset.feature_type not in SUPPORTED_FEATURE_TYPES:
     raise ApiError(501, "not_implemented", f"Data of {dataset.feature_type} datasets can't be read yet")
+  if dataset.snapshot_id is None or dataset.time_start is None or dataset.time_end is None:
+    raise ApiError(404, "no_data", f"Dataset {dataset_id} has no data yet. Sync it first.")
   if format == DataFormat.csv and dataset.feature_type != FeatureType.time_series:
     raise ApiError(
       400,
@@ -219,13 +218,6 @@ async def get_data(
   etag = f'"{dataset_id}-v{dataset.version}"'
   if etag_matches(if_none_match, etag):
     return Response(status_code=304, headers={"ETag": etag})
-
-  query = select(Partition).where(Partition.dataset_id == dataset_id)
-  if start_time:
-    query = query.where(col(Partition.time_end) >= start_time)
-  if end_time:
-    query = query.where(col(Partition.time_start) <= end_time)
-  stores = [zarr_dir(dataset_id) / partition.path for partition in (await session.exec(query.order_by(col(Partition.time_start)))).all()]
 
   # the time range that was answered, for `query`
   answered_start, answered_end = start_time or dataset.time_start, end_time or dataset.time_end
@@ -259,7 +251,9 @@ async def get_data(
 
   # reading and writing the data both take long for large responses, so both run in the read pool
   names = {variable.name: has_depth(variable, depth) for variable in selected}
-  content = await in_read_pool(read_body, format, body, stores, time_variable.name, names, start_time, end_time, depth, depth_min, depth_max)
+  content = await in_read_pool(
+    read_body, format, body, dataset_id, dataset.snapshot_id, time_variable.name, names, start_time, end_time, depth, depth_min, depth_max
+  )
   return Response(content=content, media_type=MEDIA_TYPES[format], headers={"ETag": etag})
 
 
@@ -320,7 +314,8 @@ MEDIA_TYPES = {DataFormat.json: "application/json", DataFormat.binary: "applicat
 def read_body(
   format: DataFormat,
   body: dict[str, Any],
-  stores: list[Path],
+  dataset_id: int,
+  snapshot_id: str,
   time_name: str,
   names: dict[str, bool],
   start: datetime | None,
@@ -329,9 +324,9 @@ def read_body(
   depth_min: float | None,
   depth_max: float | None,
 ) -> bytes:
-  """Reads the values of the variables in `body` from the stores, and returns the whole body in the format."""
+  """Reads the values of the variables in `body` from the dataset's snapshot and returns the whole body in the correct format."""
   depth_name = depth.name if depth else None
-  data = read_data(stores, time_name, names, start, end, depth_name, depth_min, depth_max)
+  data = read_data(snapshot_store(dataset_id, snapshot_id), time_name, names, start, end, depth_name, depth_min, depth_max)
   if format == DataFormat.binary:
     return binary_body(body, data, time_name, depth_name)
   if format == DataFormat.csv:

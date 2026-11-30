@@ -30,3 +30,11 @@ def open_repo(dataset_id: int) -> ic.Repository | None:
 def open_or_create_repo(dataset_id: int) -> ic.Repository:
   """The dataset's repository. Created if it doesn't exist yet."""
   return ic.Repository.open_or_create(_storage(dataset_id))
+
+
+def snapshot_store(dataset_id: int, snapshot_id: str) -> ic.IcechunkStore:
+  """A read-only store on a snapshot of the dataset's repository"""
+  repo = open_repo(dataset_id)
+  if repo is None:
+    raise RuntimeError(f"Dataset {dataset_id} points at snapshot {snapshot_id}, but has no repository at {repo_dir(dataset_id)}")
+  return repo.readonly_session(snapshot_id=snapshot_id).store

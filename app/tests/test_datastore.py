@@ -153,7 +153,7 @@ def test_writing_from_a_time_gives_the_same_as_writing_everything(filesystem, sm
   repo, before, _ = commit(1, [a, b, c])
 
   if change == "fewer time steps":
-    new_b = source(hourly(b.path, 5, [50.0, 60.0]))
+    new_b: SourceFile = source(hourly(b.path, 5, [50.0, 60.0]))
     files, start = [a, new_b, c], b.time_start
   elif change == "more time steps":
     new_b = source(hourly(b.path, 5, [50.0, 60.0, 70.0, 80.0, 90.0, 100.0]))

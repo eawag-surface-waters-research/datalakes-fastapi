@@ -2559,7 +2559,7 @@ paths:
         **The shape depends on the feature type:**
 
         - `timeSeries`: variables have the dimension `time`.
-        - `timeSeriesProfile`: variables have the dimensions `time` and `depth`. If the depths changed during the period (a thermistor chain with more sensors, say), `depth` holds all the depths that occur, and a value is `null` where that depth had no sensor at that time.
+        - `timeSeriesProfile`: variables have the dimensions `time` and `depth`. `depth` holds every depth the dataset has had within `depth_min` and `depth_max`. If the depths changed over time (a thermistor chain with more sensors, say), a value is `null` where that depth had no sensor at that time.
         - `profile`: every cast in the time range. Casts have their own depths, so variables have the dimensions `profile` and `level`. `depth` is a coordinate on both, and shorter casts are padded with `null`. List the casts with `GET /datasets/{dataset_id}/profiles`.
 
         **One cast:** for a profile dataset, `nearest`, `before` or `after` returns a single cast instead of a time range: the cast closest to a date, or the one just before or after a given time. These parameters can't be combined with each other or with `start` and `end` (400).
