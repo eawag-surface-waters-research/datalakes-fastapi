@@ -24,8 +24,8 @@ from icechunk.xarray import to_icechunk
 from zarr.errors import GroupNotFoundError
 
 from app.enums import FeatureType
+from app.file_reading import DataError, depth_variable, read_file, time_variable
 from app.inspection import utc_datetime
-from app.partitions import PartitionError, depth_variable, read_file, time_variable
 from app.schemas.variables import VariableCommon
 
 CHUNK_BYTES = 256 * 1024  # uncompressed bytes per chunk of a variable
@@ -70,7 +70,7 @@ def write(
   Returns the number of time steps written and the extents of the store afterwards.
   """
   time_name = time_variable(variables).name
-  is_full_data_range = start is None or time_name not in _array_names(session)
+  is_full_data_range = start is None or time_name not in array_names(session)
   if is_full_data_range:
     zarr.open_group(session.store, mode="w")  # an empty root group, so a dataset whose files are all gone has no data
     lower = None
@@ -124,7 +124,7 @@ def rewrite_region(
   The store is not cut, so the chunks before `start` and after `end` stay as they are.
   """
   time_name = time_variable(variables).name
-  if time_name not in _array_names(session):
+  if time_name not in array_names(session):
     return None
   store = xr.open_zarr(session.store, consolidated=False, chunks=None)
 
@@ -204,12 +204,19 @@ def combine(
 def _on_depths(ds: xr.Dataset, path: Path, depth_name: str, depths: np.ndarray | None) -> xr.Dataset:
   """The file's data on the dataset's depth axis: NaN at the depths the file doesn't have. Depths that are NaN are dropped."""
   if depths is None:
-    raise PartitionError("a timeSeriesProfile needs a depth axis to be written")
+    raise DataError("a timeSeriesProfile needs a depth axis to be written")
 
   values = ds[depth_name].values
   ds = ds.isel({depth_name: np.isfinite(values)})  # drop NaN depths
   if len(np.unique(ds[depth_name].values)) != ds.sizes[depth_name]:
-    raise PartitionError(f"{path.name}: the depth variable '{depth_name}' has the same value more than once")
+    raise DataError(f"{path.name}: the depth variable '{depth_name}' has the same value more than once")
+
+  # reindexing would silently drop the values at depths that aren't on the axis
+  missing = np.setdiff1d(ds[depth_name].values, depths)
+  if missing.size:
+    raise DataError(
+      f"{path.name}: has depths that aren't on the dataset's depth axis: {', '.join(f'{value:g}' for value in missing)}. Rebuild the dataset"
+    )
 
   attrs = ds[depth_name].attrs
   ds = ds.reindex({depth_name: depths})
@@ -246,7 +253,7 @@ def _extents(session: Session, rows: int, warnings: list[str], variables: Sequen
   """The extents of the store after a write and the number of time steps written."""
   written = Written(rows=rows, warnings=warnings)
   time_name = time_variable(variables).name
-  if time_name not in _array_names(session):
+  if time_name not in array_names(session):
     return written
 
   store = xr.open_zarr(session.store, consolidated=False, chunks=None)
@@ -262,7 +269,7 @@ def _extents(session: Session, rows: int, warnings: list[str], variables: Sequen
   return written
 
 
-def _array_names(session: Session) -> set[str]:
+def array_names(session: Session) -> set[str]:
   """The arrays in the root group. A new repository has no root group yet."""
   try:
     return set(zarr.open_group(session.store, mode="r").array_keys())

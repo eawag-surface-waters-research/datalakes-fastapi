@@ -1,6 +1,7 @@
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import ANY
 
 import numpy as np
 import pytest
@@ -10,7 +11,9 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.enums import FeatureType, FileStatus, JobStatus, JobType, VariableRole
-from app.models import Dataset, DepthLayout, Job, Partition, Variable
+from app.models import Dataset, Job, Variable
+from app.repos import BRANCH, open_repo, snapshot_store
+from app.storage import repo_dir
 from app.tests.test_fetch import Bucket, add_dataset, fetch, index, result
 
 
@@ -35,13 +38,15 @@ START = 1_700_000_000  # 2023-11-14 22:13:20 UTC
 START_2024 = 1_710_000_000  # 2024-03-09 16:00:00 UTC
 
 
-def netcdf(tmp_path: Path, start: int = START, temp_units: str = "degC", temp_name: str = "temp", steps: int = 2) -> bytes:
-  """A small time series file with a value every 10 minutes, as bytes to upload."""
+def netcdf(tmp_path: Path, start: int = START, temp_units: str = "degC", temp_name: str = "temp", steps: int = 2, offset: float = 0.0) -> bytes:
+  """A small time series file with a value every 10 minutes, as bytes to upload. `offset` is added to the values."""
   ds = xr.Dataset(
-    {temp_name: ("time", np.linspace(10.5, 11.0, steps), {"units": temp_units})},
+    {temp_name: ("time", np.linspace(10.5, 11.0, steps) + offset, {"units": temp_units})},
     coords={"time": ("time", start + 600 * np.arange(steps, dtype="float64"), {"units": UNIX_UNITS})},
   )
-  path = tmp_path / f"{start}-{temp_units}-{temp_name}-{steps}.nc"
+  if offset:
+    ds.attrs["comment"] = f"corrected by {offset}. " * 100  # a different size, so the source counts it as changed
+  path = tmp_path / f"{start}-{temp_units}-{temp_name}-{steps}-{offset}.nc"
   ds.to_netcdf(path=path, engine="netcdf4", format="NETCDF4")
   return path.read_bytes()
 
@@ -77,19 +82,17 @@ async def sync(engine: AsyncEngine, make_worker, dataset_id: int) -> Job:
   return await fetch(engine, make_worker, dataset_id, JobType.sync)
 
 
-async def partitions(engine: AsyncEngine, dataset_id: int) -> dict[int, Partition]:
-  async with AsyncSession(engine) as session:
-    return {partition.year: partition for partition in (await session.exec(select(Partition).where(Partition.dataset_id == dataset_id))).all()}
+async def read_data(engine: AsyncEngine, dataset_id: int) -> xr.Dataset:
+  """The dataset's data, as the snapshot it points at has it."""
+  dataset = await get_dataset(engine, dataset_id)
+  assert dataset.snapshot_id is not None
+  return xr.open_zarr(snapshot_store(dataset_id, dataset.snapshot_id), consolidated=False, chunks=None).load()
 
 
-def read_partition(filesystem: Path, dataset_id: int, partition: Partition) -> xr.Dataset:
-  return xr.open_zarr(filesystem / "zarr" / str(dataset_id) / partition.path, consolidated=False).load()
-
-
-def stores(filesystem: Path, dataset_id: int) -> list[str]:
-  """Every store on disk, as `year/job_id`, including the replaced ones."""
-  root = filesystem / "zarr" / str(dataset_id)
-  return sorted(str(path.relative_to(root)) for path in root.glob("*/*")) if root.exists() else []
+def commits(dataset_id: int) -> int:
+  """The number of snapshots on the repository's branch, including the empty one it starts with. 0 without a repository."""
+  repo = open_repo(dataset_id)
+  return 0 if repo is None else len(list(repo.ancestry(branch=BRANCH)))
 
 
 def archive_paths(filesystem: Path, dataset_id: int) -> list[str]:
@@ -97,7 +100,12 @@ def archive_paths(filesystem: Path, dataset_id: int) -> list[str]:
 
 
 def sync_result(**counts) -> dict:
-  return result() | {"files_checked": 0, "files_ignored": 0, "files_failed": [], "years_written": [], "years_removed": [], "version": 1} | counts
+  empty = {"files_checked": 0, "files_ignored": 0, "files_failed": [], "write": None, "written_from": None, "snapshot_id": None, "version": 1}
+  return result() | empty | counts
+
+
+DAY_2 = "2023-11-15T22:13:20Z"  # START + 1 day, as the job's result has it
+DAY_3 = "2023-11-16T22:13:20Z"  # START + 2 days
 
 
 async def test_sync_writes_the_data(worker_engine, make_worker, bucket, filesystem, tmp_path):
@@ -109,10 +117,12 @@ async def test_sync_writes_the_data(worker_engine, make_worker, bucket, filesyst
 
   job = await sync(worker_engine, make_worker, dataset_id)
   assert job.status == JobStatus.succeeded, job.error
-  assert job.result == sync_result(files_new=2, bytes_copied=len(a) + len(b), files_checked=2, years_written=[2023], version=2)
+  assert job.result == sync_result(files_new=2, bytes_copied=len(a) + len(b), files_checked=2, write="all", snapshot_id=ANY, version=2)
   assert job.log.startswith("Listing the source\n")
   assert "Checking 2 archived files against 2 variables" in job.log
-  assert job.log.endswith("Writing 1 partitions: 2023\n2023: 4 time steps from 2 files\nSwitched to the new data, the dataset's version is now 2")
+  assert job.log.endswith(
+    "Writing the data\nWrote all data, 4 time steps, as the dataset has never been built\nSwitched to the new data, the dataset's version is now 2"
+  )
   assert set(archive_paths(filesystem, dataset_id)) == {"a.nc", "b.nc"}
 
   files = await index(worker_engine, dataset_id)
@@ -123,16 +133,16 @@ async def test_sync_writes_the_data(worker_engine, make_worker, bucket, filesyst
   )
   assert files["b.nc"].time_start == datetime(2023, 11, 15, 22, 13, 20, tzinfo=UTC)
 
-  partition = (await partitions(worker_engine, dataset_id))[2023]
-  assert (partition.path, partition.rows) == (f"2023/{job.id}", 4)
-  assert (partition.time_start, partition.time_end) == (
-    datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC),
-    datetime(2023, 11, 15, 22, 23, 20, tzinfo=UTC),
-  )
-  assert read_partition(filesystem, dataset_id, partition)["temperature"].values.tolist() == [10.5, 11.0, 10.5, 11.0]
+  assert (await read_data(worker_engine, dataset_id))["temperature"].values.tolist() == [10.5, 11.0, 10.5, 11.0]
   dataset = await get_dataset(worker_engine, dataset_id)
   assert dataset.built_at is not None
-  assert (dataset.time_start, dataset.time_end, dataset.version) == (partition.time_start, partition.time_end, 2)
+  assert dataset.snapshot_id == job.result["snapshot_id"]
+  assert (dataset.time_start, dataset.time_end, dataset.version) == (
+    datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC),
+    datetime(2023, 11, 15, 22, 23, 20, tzinfo=UTC),
+    2,
+  )
+  assert open_repo(dataset_id).lookup_snapshot(dataset.snapshot_id).metadata == {"job_id": job.id}
 
 
 async def test_sync_warns_about_unused_variables(worker_engine, make_worker, bucket, filesystem, tmp_path):
@@ -182,8 +192,8 @@ async def test_new_dataset_fails_on_one_bad_file(worker_engine, make_worker, buc
   assert files["b.nc"].error == "variable 'temp' (source of 'temperature') has units 'K', expected 'degC'"
   assert files["a.nc"].error is None
   assert await built_at(worker_engine, dataset_id) is None
-  assert await partitions(worker_engine, dataset_id) == {}
-  assert stores(filesystem, dataset_id) == []
+  assert (await get_dataset(worker_engine, dataset_id)).snapshot_id is None
+  assert not repo_dir(dataset_id).exists()
 
 
 async def test_new_dataset_checks_every_file_again(worker_engine, make_worker, bucket, filesystem, tmp_path):
@@ -201,10 +211,10 @@ async def test_new_dataset_checks_every_file_again(worker_engine, make_worker, b
 
   job = await sync(worker_engine, make_worker, dataset_id)
   assert job.status == JobStatus.succeeded, job.error
-  assert job.result == sync_result(files_unchanged=1, files_checked=1, years_written=[2023], version=2)
+  assert job.result == sync_result(files_unchanged=1, files_checked=1, write="all", snapshot_id=ANY, version=2)
   file = (await index(worker_engine, dataset_id))["a.nc"]
   assert (file.status, file.error) == (FileStatus.ok, None)
-  assert set(await partitions(worker_engine, dataset_id)) == {2023}
+  assert (await read_data(worker_engine, dataset_id))["time"].size == 2
 
 
 async def test_built_dataset_skips_bad_files_and_ignores_other_formats(worker_engine, make_worker, bucket, filesystem, tmp_path):
@@ -221,14 +231,14 @@ async def test_built_dataset_skips_bad_files_and_ignores_other_formats(worker_en
   assert job.result is not None
   assert (job.result["files_checked"], job.result["files_ignored"]) == (3, 1)
   assert job.result["files_failed"] == [{"path": "b.nc", "error": "no variable 'temp' (source of 'temperature')"}]
-  assert (job.result["years_written"], job.result["version"]) == ([2023], 2)  # a.nc was written all the same
+  assert (job.result["write"], job.result["version"]) == ("all", 2)  # a.nc was written all the same
   assert "Ignored 1 files that aren't NetCDF, e.g. notes.txt" in job.log
 
   files = await index(worker_engine, dataset_id)
   assert {path: file.status for path, file in files.items()} == {"a.nc": FileStatus.ok, "b.nc": FileStatus.failed, "notes.txt": FileStatus.ignored}
   assert files["notes.txt"].error == "not a NetCDF file (.nc)"
   # the file that passed was written all the same
-  assert read_partition(filesystem, dataset_id, (await partitions(worker_engine, dataset_id))[2023])["temperature"].size == 2
+  assert (await read_data(worker_engine, dataset_id))["temperature"].size == 2
 
 
 async def test_built_dataset_succeeds_with_only_ignored_files(worker_engine, make_worker, bucket, filesystem, tmp_path):
@@ -263,7 +273,7 @@ async def test_built_dataset_checks_only_new_files(worker_engine, make_worker, b
   assert job.status == JobStatus.succeeded, job.error
   assert job.result is not None and job.result["files_checked"] == 1
   assert (await index(worker_engine, dataset_id))["bad.nc"].status == FileStatus.ok
-  assert (await partitions(worker_engine, dataset_id))[2023].rows == 3
+  assert (await read_data(worker_engine, dataset_id))["time"].size == 3
 
 
 async def test_sync_without_variables_fails(worker_engine, make_worker, bucket, filesystem, tmp_path):
@@ -289,50 +299,79 @@ async def test_second_sync_processes_only_the_changes(worker_engine, make_worker
   job = await sync(worker_engine, make_worker, dataset_id)
   assert job.status == JobStatus.succeeded, job.error
   assert job.result == sync_result(
-    files_new=1, files_removed=1, files_unchanged=1, bytes_copied=len(c), files_checked=1, years_written=[2023], version=3
+    files_new=1,
+    files_removed=1,
+    files_unchanged=1,
+    bytes_copied=len(c),
+    files_checked=1,
+    write="from",
+    written_from=DAY_2,
+    snapshot_id=ANY,
+    version=3,
   )
   assert sorted(archive_paths(filesystem, dataset_id)) == ["a.nc", "c.nc"]
 
-  # 2023 is written again from a.nc and c.nc. The replaced store stays on disk
-  partition = (await partitions(worker_engine, dataset_id))[2023]
-  assert (partition.path, partition.time_end) == (f"2023/{job.id}", datetime(2023, 11, 16, 22, 23, 20, tzinfo=UTC))
-  assert read_partition(filesystem, dataset_id, partition)["time"].size == 4
-  assert stores(filesystem, dataset_id) == sorted([f"2023/{first.id}", f"2023/{job.id}"])
+  # the data from b.nc's start on is written again, from c.nc
+  assert "Rewrote the data from 2023-11-15T22:13:20+00:00, 2 time steps, as the changed files add or remove time steps" in job.log
+  data = await read_data(worker_engine, dataset_id)
+  assert data["time"].size == 4
+  assert (await get_dataset(worker_engine, dataset_id)).time_end == datetime(2023, 11, 16, 22, 23, 20, tzinfo=UTC)
+  assert first.result is not None and commits(dataset_id) == 3  # the empty start, the first sync and this one
 
 
-async def test_sync_writes_only_the_years_that_changed(worker_engine, make_worker, bucket, filesystem, tmp_path):
+async def test_appending_a_file_writes_from_its_start(worker_engine, make_worker, bucket, filesystem, tmp_path):
   bucket.put("a.nc", netcdf(tmp_path))
   dataset_id = await add_dataset(worker_engine, bucket)
   await add_variables(worker_engine, dataset_id)
-  first = await sync(worker_engine, make_worker, dataset_id)
+  await sync(worker_engine, make_worker, dataset_id)
 
   bucket.put("b.nc", netcdf(tmp_path, start=START_2024))
   job = await sync(worker_engine, make_worker, dataset_id)
   assert job.status == JobStatus.succeeded, job.error
-  assert "Writing 1 partitions: 2024" in job.log
-  assert {year: partition.path for year, partition in (await partitions(worker_engine, dataset_id)).items()} == {
-    2023: f"2023/{first.id}",
-    2024: f"2024/{job.id}",
-  }
+  assert job.result is not None
+  assert (job.result["write"], job.result["written_from"]) == ("from", "2024-03-09T16:00:00Z")
+  assert (await read_data(worker_engine, dataset_id))["temperature"].values.tolist() == [10.5, 11.0, 10.5, 11.0]
 
 
-async def test_removing_the_last_file_of_a_year_removes_its_partition(worker_engine, make_worker, bucket, filesystem, tmp_path):
+async def test_changed_file_with_the_same_time_steps_is_written_in_place(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", netcdf(tmp_path))
+  bucket.put("b.nc", netcdf(tmp_path, start=START + 86_400))
+  bucket.put("c.nc", netcdf(tmp_path, start=START + 2 * 86_400))
+  dataset_id = await add_dataset(worker_engine, bucket)
+  await add_variables(worker_engine, dataset_id)
+  await sync(worker_engine, make_worker, dataset_id)
+
+  corrected = netcdf(tmp_path, start=START + 86_400, offset=1.0)  # corrected values, same time steps
+  assert len(corrected) != len(netcdf(tmp_path, start=START + 86_400))
+  bucket.put("b.nc", corrected)
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  assert job.result is not None
+  assert (job.result["files_changed"], job.result["write"], job.result["written_from"], job.result["version"]) == (
+    1,
+    "in_place",
+    DAY_2,
+    3,
+  )
+  assert "Rewrote 2 time steps in place from 2023-11-15T22:13:20+00:00, as the changed files have the same time steps as before" in job.log
+  assert (await read_data(worker_engine, dataset_id))["temperature"].values.tolist() == [10.5, 11.0, 11.5, 12.0, 10.5, 11.0]
+
+
+async def test_removing_a_file_removes_its_data(worker_engine, make_worker, bucket, filesystem, tmp_path):
   bucket.put("a.nc", netcdf(tmp_path))
   bucket.put("b.nc", netcdf(tmp_path, start=START_2024))
   dataset_id = await add_dataset(worker_engine, bucket)
   await add_variables(worker_engine, dataset_id)
-  first = await sync(worker_engine, make_worker, dataset_id)
+  await sync(worker_engine, make_worker, dataset_id)
 
   bucket.remove("a.nc")
   job = await sync(worker_engine, make_worker, dataset_id)
   assert job.status == JobStatus.succeeded, job.error
-  assert "2023: no data any more, the partition is removed" in job.log
   assert job.result is not None
-  assert (job.result["years_written"], job.result["years_removed"], job.result["version"]) == ([], [2023], 3)
-  assert set(await partitions(worker_engine, dataset_id)) == {2024}
+  assert (job.result["write"], job.result["version"]) == ("from", 3)
+  assert (await read_data(worker_engine, dataset_id))["time"].size == 2
   dataset = await get_dataset(worker_engine, dataset_id)
   assert dataset.time_start == datetime(2024, 3, 9, 16, tzinfo=UTC)  # the extent shrinks
-  assert stores(filesystem, dataset_id) == [f"2023/{first.id}", f"2024/{first.id}"]  # nothing is deleted from disk yet
 
 
 async def test_changed_file_moving_to_another_year(worker_engine, make_worker, bucket, filesystem, tmp_path):
@@ -344,12 +383,27 @@ async def test_changed_file_moving_to_another_year(worker_engine, make_worker, b
   bucket.put("a.nc", netcdf(tmp_path, start=START_2024, steps=3))  # a different size, so it's changed
   job = await sync(worker_engine, make_worker, dataset_id)
   assert job.status == JobStatus.succeeded, job.error
-  assert "Writing 2 partitions: 2023, 2024" in job.log  # the old year from the index, the new one from the check
   assert job.result is not None
-  assert (job.result["years_written"], job.result["years_removed"]) == ([2024], [2023])
-  assert {year: partition.rows for year, partition in (await partitions(worker_engine, dataset_id)).items()} == {2024: 3}
+  assert (job.result["write"], job.result["written_from"]) == ("from", "2023-11-14T22:13:20Z")  # from the old start, in the index
+  assert (await read_data(worker_engine, dataset_id))["time"].size == 3
   dataset = await get_dataset(worker_engine, dataset_id)
   assert (dataset.time_start, dataset.time_end) == (datetime(2024, 3, 9, 16, tzinfo=UTC), datetime(2024, 3, 9, 16, 20, tzinfo=UTC))
+
+
+async def test_removing_every_file_leaves_no_data(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", netcdf(tmp_path))
+  bucket.put("notes.txt", "not data")  # keeps the source from being empty, which a fetch refuses
+  dataset_id = await add_dataset(worker_engine, bucket)
+  await add_variables(worker_engine, dataset_id)
+  await mark_built(worker_engine, dataset_id)
+  await sync(worker_engine, make_worker, dataset_id)
+
+  bucket.remove("a.nc")
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  dataset = await get_dataset(worker_engine, dataset_id)
+  assert (dataset.time_start, dataset.time_end, dataset.version) == (None, None, 3)
+  assert (await read_data(worker_engine, dataset_id))["time"].size == 0
 
 
 async def test_sync_without_changes_keeps_the_version(worker_engine, make_worker, bucket, filesystem, tmp_path):
@@ -363,11 +417,12 @@ async def test_sync_without_changes_keeps_the_version(worker_engine, make_worker
   assert job.status == JobStatus.succeeded, job.error
   assert job.result == sync_result(files_unchanged=1, version=2)
   assert "Switched" not in job.log
+  assert commits(dataset_id) == 2  # nothing was committed
   dataset = await get_dataset(worker_engine, dataset_id)
   assert (dataset.version, dataset.built_at) == (2, first.built_at)
 
 
-async def test_partition_that_cant_be_written_fails_and_switches_nothing(worker_engine, make_worker, bucket, filesystem, tmp_path):
+async def test_data_that_cant_be_written_fails_and_switches_nothing(worker_engine, make_worker, bucket, filesystem, tmp_path):
   # temp is on a depth dimension, as the variable says, so the file passes the checks, but a timeSeries needs every variable on time
   ds = xr.Dataset(
     {"temp": ("depth", np.array([10.5, 11.0]), {"units": "degC"})},
@@ -385,11 +440,10 @@ async def test_partition_that_cant_be_written_fails_and_switches_nothing(worker_
   assert job.status == JobStatus.failed
   assert job.error == "Nothing was written: a.nc: variable 'temp' has dimensions (depth), a timeSeries needs (time)"
   assert job.result is not None and job.result["files_checked"] == 1
-  assert await partitions(worker_engine, dataset_id) == {}
-  assert stores(filesystem, dataset_id) == []  # the store it started is deleted
+  assert commits(dataset_id) == 1  # the session it wrote into is never committed
   assert (await index(worker_engine, dataset_id))["a.nc"].status == FileStatus.new
   dataset = await get_dataset(worker_engine, dataset_id)
-  assert (dataset.built_at, dataset.time_start, dataset.version) == (None, None, 1)
+  assert (dataset.built_at, dataset.time_start, dataset.version, dataset.snapshot_id) == (None, None, 1, None)
 
 
 async def test_sync_fails_when_its_fetch_fails(worker_engine, make_worker, bucket, filesystem, tmp_path):
@@ -434,9 +488,9 @@ async def test_sync_writes_a_time_series_profile(worker_engine, make_worker, buc
 
   job = await sync(worker_engine, make_worker, dataset_id)
   assert job.status == JobStatus.succeeded, job.error
-  partition = (await partitions(worker_engine, dataset_id))[2023]
-  assert (partition.rows, partition.depth_min, partition.depth_max) == (2, 0.5, 20.0)
-  assert read_partition(filesystem, dataset_id, partition)["temperature"].values.tolist() == [[4.0, 5.0, 6.0], [4.5, 5.5, 6.5]]
+  data = await read_data(worker_engine, dataset_id)
+  assert data["depth"].values.tolist() == [0.5, 5.0, 20.0]
+  assert data["temperature"].values.tolist() == [[4.0, 5.0, 6.0], [4.5, 5.5, 6.5]]
   dataset = await get_dataset(worker_engine, dataset_id)
   assert (dataset.depth_min, dataset.depth_max) == (0.5, 20.0)
 
@@ -470,19 +524,19 @@ async def test_sync_of_a_profile_dataset_fails(worker_engine, make_worker, bucke
   assert job.error == "profile datasets can't be built yet"
 
 
-# depth layouts of a timeSeriesProfile
+# the depths of a timeSeriesProfile
 
 
-def chain_netcdf(tmp_path: Path, start: int, depths: list[float], steps: int = 2) -> bytes:
+def chain_netcdf(tmp_path: Path, start: int, depths: list[float], steps: int = 2, value: float = 5.0) -> bytes:
   """A thermistor chain file with a value every 10 minutes at the given depths."""
   ds = xr.Dataset(
-    {"temp": (("time", "depth"), np.full((steps, len(depths)), 5.0), {"units": "degC"})},
+    {"temp": (("time", "depth"), np.full((steps, len(depths)), value), {"units": "degC"})},
     coords={
       "time": ("time", start + 600 * np.arange(steps, dtype="float64"), {"units": UNIX_UNITS}),
       "depth": ("depth", np.array(depths), {"units": "m"}),
     },
   )
-  path = tmp_path / f"chain-{start}-{len(depths)}-{steps}.nc"
+  path = tmp_path / f"chain-{start}-{len(depths)}-{steps}-{value}.nc"
   ds.to_netcdf(path)
   return path.read_bytes()
 
@@ -499,39 +553,43 @@ async def add_chain(engine: AsyncEngine, bucket) -> int:
   return dataset_id
 
 
-async def layouts(engine: AsyncEngine, dataset_id: int) -> dict[int, list[float]]:
-  async with AsyncSession(engine) as session:
-    return {layout.number: layout.depths for layout in (await session.exec(select(DepthLayout).where(DepthLayout.dataset_id == dataset_id))).all()}
-
-
 FIRST = [0.25, 0.5, 1.0]  # the depths of a first deployment
 SECOND = [0.25, 1.0, 2.0, 3.0]  # a redeployment with the sensors moved and one added
+ALL = [0.25, 0.5, 1.0, 2.0, 3.0]
 
 
-async def test_redeployment_within_a_year_gets_a_second_layout(worker_engine, make_worker, bucket, filesystem, tmp_path):
-  bucket.put("a.nc", chain_netcdf(tmp_path, START, FIRST))
-  bucket.put("b.nc", chain_netcdf(tmp_path, START + 86_400, SECOND))
+async def test_files_with_other_depths_share_one_depth_axis(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", chain_netcdf(tmp_path, START, FIRST, value=1.0))
+  bucket.put("b.nc", chain_netcdf(tmp_path, START + 86_400, SECOND, value=2.0))
   dataset_id = await add_chain(worker_engine, bucket)
 
   job = await sync(worker_engine, make_worker, dataset_id)
   assert job.status == JobStatus.succeeded, job.error
-  assert "New depth layout 1: 3 depths from 0.25 to 1, first in a.nc" in job.log
-  assert "New depth layout 2: 4 depths from 0.25 to 3, first in b.nc" in job.log
-  assert "Writing 2 partitions: 2023 (depth layout 1), 2023 (depth layout 2)" in job.log
-  assert job.result is not None and job.result["years_written"] == [2023]
-  assert await layouts(worker_engine, dataset_id) == {1: FIRST, 2: SECOND}
-  assert {path: file.depth_layout for path, file in (await index(worker_engine, dataset_id)).items()} == {"a.nc": 1, "b.nc": 2}
-
-  async with AsyncSession(worker_engine) as session:
-    rows = (await session.exec(select(Partition).where(Partition.dataset_id == dataset_id))).all()
-  found = {(p.year, p.layout): p for p in rows}
-  assert {key: p.path for key, p in found.items()} == {(2023, 1): f"2023/1/{job.id}", (2023, 2): f"2023/2/{job.id}"}
-  assert read_partition(filesystem, dataset_id, found[(2023, 2)])["depth"].values.tolist() == SECOND
+  data = await read_data(worker_engine, dataset_id)
+  assert data["depth"].values.tolist() == ALL
+  nan = np.nan
+  expected = [[1, 1, 1, nan, nan], [1, 1, 1, nan, nan], [2, nan, 2, 2, 2], [2, nan, 2, 2, 2]]
+  assert np.array_equal(data["temperature"].values, expected, equal_nan=True)
   dataset = await get_dataset(worker_engine, dataset_id)
   assert (dataset.depth_min, dataset.depth_max) == (0.25, 3.0)
 
 
-async def test_depths_that_come_back_get_their_old_layout(worker_engine, make_worker, bucket, filesystem, tmp_path):
+async def test_new_depths_write_all_the_data_again(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", chain_netcdf(tmp_path, START, FIRST))
+  dataset_id = await add_chain(worker_engine, bucket)
+  assert (await sync(worker_engine, make_worker, dataset_id)).status == JobStatus.succeeded
+
+  bucket.put("b.nc", chain_netcdf(tmp_path, START + 86_400, SECOND))
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  assert job.result is not None and job.result["write"] == "all"
+  assert "Wrote all data, 4 time steps, as a file has depths the dataset didn't have yet" in job.log
+  data = await read_data(worker_engine, dataset_id)
+  assert data["depth"].values.tolist() == ALL
+  assert np.isnan(data["temperature"].values[:2, ALL.index(2.0)]).all()  # a.nc had no sensor at 2 m
+
+
+async def test_known_depths_dont_write_all_the_data_again(worker_engine, make_worker, bucket, filesystem, tmp_path):
   bucket.put("a.nc", chain_netcdf(tmp_path, START, FIRST))
   bucket.put("b.nc", chain_netcdf(tmp_path, START + 86_400, SECOND))
   dataset_id = await add_chain(worker_engine, bucket)
@@ -540,70 +598,34 @@ async def test_depths_that_come_back_get_their_old_layout(worker_engine, make_wo
   bucket.put("c.nc", chain_netcdf(tmp_path, START + 2 * 86_400, FIRST))  # the first deployment's depths again
   job = await sync(worker_engine, make_worker, dataset_id)
   assert job.status == JobStatus.succeeded, job.error
-  assert "New depth layout" not in job.log
-  assert "Writing 1 partitions: 2023 (depth layout 1)" in job.log  # layout 2 isn't touched
-  assert (await index(worker_engine, dataset_id))["c.nc"].depth_layout == 1
-  assert set(await layouts(worker_engine, dataset_id)) == {1, 2}
+  assert job.result is not None and (job.result["write"], job.result["written_from"]) == ("from", DAY_3)
+  assert (await read_data(worker_engine, dataset_id))["temperature"].shape == (6, len(ALL))
 
 
-async def test_changed_file_moving_to_another_layout(worker_engine, make_worker, bucket, filesystem, tmp_path):
-  bucket.put("a.nc", chain_netcdf(tmp_path, START, FIRST))
-  bucket.put("b.nc", chain_netcdf(tmp_path, START + 86_400, FIRST))
+async def test_files_with_other_depths_may_overlap_in_time(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", chain_netcdf(tmp_path, START, FIRST, steps=6, value=1.0))
+  bucket.put("b.nc", chain_netcdf(tmp_path, START + 1800, SECOND, value=2.0))  # starts at a.nc's 4th time step
   dataset_id = await add_chain(worker_engine, bucket)
-  assert (await sync(worker_engine, make_worker, dataset_id)).status == JobStatus.succeeded
 
-  bucket.put("b.nc", chain_netcdf(tmp_path, START + 86_400, SECOND))  # reprocessed with the new depths
   job = await sync(worker_engine, make_worker, dataset_id)
   assert job.status == JobStatus.succeeded, job.error
-  assert "Writing 2 partitions: 2023 (depth layout 1), 2023 (depth layout 2)" in job.log  # the old layout, without b.nc
-  async with AsyncSession(worker_engine) as session:
-    rows = (await session.exec(select(Partition).where(Partition.dataset_id == dataset_id))).all()
-  assert {(p.layout, p.rows) for p in rows} == {(1, 2), (2, 2)}
-  assert job.result is not None and (job.result["years_written"], job.result["years_removed"]) == ([2023], [])
+  assert "Warning: from 2023-11-14: 2 time steps are in more than one file, kept the values of the file that sorts last by path" in job.log
+  temperature = (await read_data(worker_engine, dataset_id))["temperature"].values
+  assert temperature.shape == (6, len(ALL))
+  assert np.isnan(temperature[3:5, ALL.index(0.5)]).all()  # the time steps of b.nc, which has no 0.5 m
+  assert temperature[5, ALL.index(0.5)] == 1.0  # a.nc's last time step is after b.nc
 
 
-async def test_a_layout_without_data_is_removed_but_its_year_stays(worker_engine, make_worker, bucket, filesystem, tmp_path):
-  bucket.put("a.nc", chain_netcdf(tmp_path, START, FIRST))
-  bucket.put("b.nc", chain_netcdf(tmp_path, START + 86_400, SECOND))
+async def test_repeated_depths_fail_the_file(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", chain_netcdf(tmp_path, START, [0.5, 1.0, 1.0]))
   dataset_id = await add_chain(worker_engine, bucket)
-  assert (await sync(worker_engine, make_worker, dataset_id)).status == JobStatus.succeeded
 
-  bucket.remove("a.nc")
   job = await sync(worker_engine, make_worker, dataset_id)
-  assert job.status == JobStatus.succeeded, job.error
-  assert "2023 (depth layout 1): no data any more, the partition is removed" in job.log
-  assert job.result is not None and (job.result["years_written"], job.result["years_removed"]) == ([], [])  # 2023 still has layout 2
-  async with AsyncSession(worker_engine) as session:
-    rows = (await session.exec(select(Partition).where(Partition.dataset_id == dataset_id))).all()
-  assert [(p.year, p.layout) for p in rows] == [(2023, 2)]
-  dataset = await get_dataset(worker_engine, dataset_id)
-  assert (dataset.version, dataset.depth_min, dataset.depth_max) == (3, 0.25, 3.0)
-
-
-async def test_rechecking_a_new_dataset_keeps_the_layout_numbers(worker_engine, make_worker, bucket, filesystem, tmp_path):
-  bucket.put("a.nc", chain_netcdf(tmp_path, START, FIRST))
-  bucket.put("b.nc", chain_netcdf(tmp_path, START + 86_400, SECOND))
-  bucket.put("notes.txt", "not data")  # fails the strict first build
-  dataset_id = await add_chain(worker_engine, bucket)
-  assert (await sync(worker_engine, make_worker, dataset_id)).status == JobStatus.failed
-  assert await layouts(worker_engine, dataset_id) == {1: FIRST, 2: SECOND}
-
-  bucket.remove("notes.txt")
-  job = await sync(worker_engine, make_worker, dataset_id)
-  assert job.status == JobStatus.succeeded, job.error
-  assert "New depth layout" not in job.log
-  assert {path: file.depth_layout for path, file in (await index(worker_engine, dataset_id)).items()} == {"a.nc": 1, "b.nc": 2}
-
-
-async def test_time_series_files_have_no_layout(worker_engine, make_worker, bucket, filesystem, tmp_path):
-  bucket.put("a.nc", netcdf(tmp_path))
-  dataset_id = await add_dataset(worker_engine, bucket)
-  await add_variables(worker_engine, dataset_id)
-  job = await sync(worker_engine, make_worker, dataset_id)
-  assert job.status == JobStatus.succeeded, job.error
-  assert (await index(worker_engine, dataset_id))["a.nc"].depth_layout is None
-  assert await layouts(worker_engine, dataset_id) == {}
-  assert (await partitions(worker_engine, dataset_id))[2023].layout is None
+  assert job.status == JobStatus.failed
+  assert job.error == (
+    "Nothing was built: 1 of 1 files failed the checks\n"
+    "- 1 of 1 files: depth variable 'depth' has the same value more than once: 1. Each depth must occur once (a.nc)"
+  )
 
 
 async def test_profile_without_a_depth_variable_fails_before_the_checks(worker_engine, make_worker, bucket, filesystem, tmp_path):
@@ -619,15 +641,27 @@ async def test_profile_without_a_depth_variable_fails_before_the_checks(worker_e
   assert "Checking" not in job.log
 
 
-async def test_layouts_that_overlap_in_time_fail_the_build(worker_engine, make_worker, bucket, filesystem, tmp_path):
-  bucket.put("a.nc", chain_netcdf(tmp_path, START, FIRST, steps=6))
-  bucket.put("b.nc", chain_netcdf(tmp_path, START + 1800, SECOND))  # starts at a.nc's 4th time step
-  dataset_id = await add_chain(worker_engine, bucket)
+# the repository and the database
 
+
+async def test_a_commit_the_dataset_never_switched_to_is_undone(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", netcdf(tmp_path))
+  dataset_id = await add_dataset(worker_engine, bucket)
+  await add_variables(worker_engine, dataset_id)
+  await sync(worker_engine, make_worker, dataset_id)
+  switched = (await get_dataset(worker_engine, dataset_id)).snapshot_id
+
+  # a job that committed, but whose database transaction failed: the branch is ahead of the dataset
+  repo = open_repo(dataset_id)
+  session = repo.writable_session(BRANCH)
+  xr.Dataset({"stray": ("x", np.array([1.0]))}).to_zarr(session.store, mode="a", zarr_format=3, consolidated=False)
+  session.commit("never switched to")
+  assert repo.lookup_branch(BRANCH) != switched
+
+  bucket.put("b.nc", netcdf(tmp_path, start=START + 86_400))
   job = await sync(worker_engine, make_worker, dataset_id)
-  assert job.status == JobStatus.failed
-  assert job.error == (
-    "Nothing was written: a.nc (depth layout 1) and b.nc (depth layout 2) have different depths but both cover "
-    "2023-11-14T22:43:20+00:00 to 2023-11-14T22:53:20+00:00. Fix the files so that only one depth layout covers each time."
-  )
-  assert await partitions(worker_engine, dataset_id) == {}
+  assert job.status == JobStatus.succeeded, job.error
+  assert f"Warning: the repository was ahead of the dataset, reset it to snapshot {switched}" in job.log
+  data = await read_data(worker_engine, dataset_id)
+  assert "stray" not in data
+  assert data["time"].size == 4

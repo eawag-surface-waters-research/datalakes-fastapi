@@ -6,6 +6,7 @@ The variables are the schema every file must match:
 - No variable is on a dimension of length 1 other than the time and depth dimensions, e.g. temp(time, site) with a single site
 - Where the variable has a `unit`, the file's `units` attribute is the same string, apart from surrounding whitespace. If `units` is a list, its first value counts.
 - Time variables have CF units, e.g. `seconds since 1970-01-01 00:00:00`, and their values decode.
+- The depth variable of a `timeSeriesProfile` has no value twice. Missing depths (NaN after decoding) don't count.
 
 A file collects all its problems.
 Variables in the file that the dataset doesn't use are allowed, but they're named in a warning.
@@ -23,6 +24,7 @@ import xarray as xr
 from xarray.coding.times import decode_cf_datetime
 
 from app.enums import VariableRole
+from app.file_reading import decode_depths, units_attribute
 from app.inspection import CF_TIME_UNITS_PATTERN, utc_datetime
 from app.schemas.variables import VariableCommon
 
@@ -37,6 +39,7 @@ class ProblemCode(StrEnum):
   unnecessary_dimension = "unnecessary_dimension"  # a dimension of length 1 that isn't time or depth, e.g. a single site
   unit_mismatch = "unit_mismatch"
   invalid_time_units = "invalid_time_units"
+  duplicate_depths = "duplicate_depths"  # a depth value that occurs more than once, so the file's values can't be put on the depth axis
 
 
 @dataclass(frozen=True)
@@ -60,7 +63,7 @@ class FileCheck:
   warnings: list[str] = field(default_factory=list)
   time_start: datetime | None = None  # the time the file covers, from its time variable. `None` if it can't be decoded
   time_end: datetime | None = None
-  depths: tuple[float, ...] | None = None  # the values of the depth variable, if one was given and it's 1-D. Decides the depth layout
+  depths: tuple[float, ...] | None = None  # the decoded values of the depth variable, if one was given and it's 1-D. NaN where missing
 
   @property
   def ok(self) -> bool:
@@ -75,7 +78,7 @@ class FileCheck:
 def check_file(path: Path, variables: Sequence[VariableCommon], depth_variable: VariableCommon | None = None) -> FileCheck:
   """
   Checks the file at `path` against the dataset's variables. With a `depth_variable` (a `timeSeriesProfile`'s), its values are
-  recorded in `depths`, as they decide which depth layout the file belongs to.
+  recorded in `depths`, as the dataset's depth axis is the union of the depths of its files.
   """
   check = FileCheck()
 
@@ -117,7 +120,8 @@ def check_file(path: Path, variables: Sequence[VariableCommon], depth_variable: 
       _check_unnecessary_dimensions(path.name, variable, var, allowed, check)
 
       if variable is depth_variable and var.ndim == 1:
-        check.depths = tuple(float(value) for value in np.asarray(var.values, dtype="float64"))
+        check.depths = tuple(float(value) for value in decode_depths(var, variable))
+        _check_unique_depths(path.name, variable, check.depths, check)
       if variable.role == VariableRole.time:
         _check_time(path.name, variable, var, check)
       elif variable.unit is not None:
@@ -159,6 +163,24 @@ def _check_unnecessary_dimensions(name: str, variable: VariableCommon, var: xr.V
         name,
         f"variable '{variable.source_name}'{_label(variable)} has dimensions of length 1 other than time and depth: ({', '.join(unnecessary)}). "
         "Remove them from the file",
+        variable.name,
+      )
+    )
+
+
+def _check_unique_depths(name: str, variable: VariableCommon, depths: tuple[float, ...], check: FileCheck) -> None:
+  values = np.asarray(depths)
+  values = values[np.isfinite(values)]
+  unique, counts = np.unique(values, return_counts=True)
+  repeated = unique[counts > 1]
+
+  if repeated.size:
+    check.problems.append(
+      Problem(
+        ProblemCode.duplicate_depths,
+        name,
+        f"depth variable '{variable.source_name}'{_label(variable)} has the same value more than once: "
+        f"{', '.join(f'{value:g}' for value in repeated)}. Each depth must occur once",
         variable.name,
       )
     )
@@ -228,12 +250,3 @@ def _check_time(name: str, variable: VariableCommon, var: xr.Variable, check: Fi
         variable.name,
       )
     )
-
-
-def units_attribute(var: xr.Variable) -> str | None:
-  """The `units` attribute without surrounding whitespace. If it's a list, its first value. `None` if it's missing or empty."""
-  units = var.attrs.get("units")
-  if units is not None and not isinstance(units, str):
-    values = np.atleast_1d(units)
-    units = str(values[0]) if values.size else None
-  return (units or "").strip() or None

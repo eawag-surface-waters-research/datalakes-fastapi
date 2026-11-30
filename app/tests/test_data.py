@@ -11,9 +11,9 @@ import xarray as xr
 
 from app.datastore import SourceFile, write
 from app.enums import DatasetKind, DatasetStatus, FeatureType, VariableRole
+from app.file_reading import read_file
 from app.inspection import utc_datetime
 from app.models import Dataset, Parameter, Variable
-from app.partitions import read_file
 from app.repos import BRANCH, open_or_create_repo
 
 UNIX_UNITS = "seconds since 1970-01-01 00:00:00"

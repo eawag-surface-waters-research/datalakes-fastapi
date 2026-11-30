@@ -1,15 +1,21 @@
+import asyncio
+from datetime import datetime
+
 from pydantic import Field
 
 from app.enums import JobType
-from app.partitions import SUPPORTED_FEATURE_TYPES, PartitionError, depth_variable
+from app.file_reading import SUPPORTED_FEATURE_TYPES, DataError, depth_variable
+from app.repos import BRANCH, open_or_create_repo
 from app.worker.build import (
   FailedFile,
-  affected_partitions,
+  Update,
+  WriteMode,
+  affected_range,
   check_files,
-  check_layouts_dont_overlap,
+  load_sources,
   load_variables,
-  switch_partitions,
-  write_partitions,
+  switch,
+  write_changes,
 )
 from app.worker.context import JobContext, JobError
 from app.worker.handlers.base import Handler, NoParams
@@ -23,17 +29,22 @@ class SyncResult(FetchResult):
   files_checked: int = Field(description="Files checked against the dataset's variables")
   files_ignored: int = Field(description="Files that aren't NetCDF, left out of the data")
   files_failed: list[FailedFile] = Field(description="Files that failed the checks, with their problems")
-  years_written: list[int] = Field(default_factory=list, description="Years with a partition written to a new store")
-  years_removed: list[int] = Field(default_factory=list, description="Years removed because none of their partitions has data any more")
-  version: int = Field(description="The dataset's version after the job. It goes up when a partition is written or removed")
+  write: WriteMode | None = Field(
+    default=None,
+    description="How the data was written: `all` of it, the changed time steps `in_place`, or everything `from` `written_from` on. "
+    "`null` if nothing changed",
+  )
+  written_from: datetime | None = Field(default=None, description="Where the rewritten data starts. `null` when all of it was written")
+  snapshot_id: str | None = Field(default=None, description="The snapshot of the dataset's repository that holds the new data, if any")
+  version: int = Field(description="The dataset's version after the job. It goes up when the data changes")
 
 
 class SyncHandler(Handler[NoParams]):
   """
   Updates a dataset from its source: a fetch, then processing of the new, changed and removed files.
-  The data is written to Zarr, one store per year (and per depth layout for a `timeSeriesProfile`), and only the partitions that the
-  new, changed and removed files touch are written again.
-  Switching to the new stores also recomputes the dataset's time and depth extents and increases its `version`.
+  The data is written to the dataset's Icechunk repository, and only the time range that new, changed and removed files touch is
+  written again. Committing it creates a snapshot, and switching the dataset to that snapshot also recomputes its time and depth
+  extents and increases its `version`.
   If the fetch fails, the sync fails with the fetch's error. If a file fails the checks, the sync fails with every file's problems,
   after the files that passed were written, unless the dataset has never been built.
   """
@@ -62,8 +73,8 @@ class SyncHandler(Handler[NoParams]):
       raise JobError(f"{feature_type} datasets can't be built yet")
 
     try:
-      depth = depth_variable(variables, feature_type)  # a timeSeriesProfile's, whose values decide each file's depth layout
-    except PartitionError as error:
+      depth = depth_variable(variables, feature_type)  # a timeSeriesProfile's, whose values make up the depth axis
+    except DataError as error:
       raise JobError(f"Dataset {context.dataset_id}'s variables don't fit a {feature_type}: {error}") from None
 
     # 3. Check the files to build against the variables and record the outcome in the file index:
@@ -80,28 +91,60 @@ class SyncHandler(Handler[NoParams]):
     )
     if checked.strict and checked.failed:
       raise JobError(checked.error(), result=result)
+
+    # 4. The time range whose data changes: that of each new file, the old and new ones of a changed file, and the old one of a removed file
+    affected = affected_range(checked, [*fetched.changed, *fetched.removed])
+    sources = await load_sources(context, context.dataset_id)
+
+    # 5. Write the changes into a session of the dataset's repository
+    repo = await asyncio.to_thread(open_or_create_repo, context.dataset_id)
+    if dataset.snapshot_id is not None and repo.lookup_branch(BRANCH) != dataset.snapshot_id:
+      # an earlier job committed but couldn't switch the dataset to its snapshot.
+      # since the database is the source of truth, reset the repository to the dataset's snapshot so the new data is written on top of it
+      repo.reset_branch(BRANCH, dataset.snapshot_id)
+      await context.log(f"Warning: the repository was ahead of the dataset, reset it to snapshot {dataset.snapshot_id}")
+
+    build_everything_reason = None
+    if checked.strict:
+      build_everything_reason = "the dataset has never been built"
+    elif dataset.snapshot_id is None:
+      build_everything_reason = "the dataset has no data in its repository yet"
+
+    session = repo.writable_session(BRANCH)
+    await context.log("Writing the data")
     try:
-      await check_layouts_dont_overlap(context, context.dataset_id)
-    except JobError as error:
-      raise JobError(str(error), result=result) from None
+      # in a thread, so the event loop stays free while the files are read and the chunks are written
+      changes = await asyncio.to_thread(write_changes, session, sources, variables, feature_type, checked, affected, build_everything_reason)
+    except DataError as error:
+      raise JobError(f"Nothing was written: {error}", result=result) from None
+    await context.progress(1)
 
-    # 4. Find the affected Zarr partitions (year, and depth layout for a timeSeriesProfile): those of each new file, the old and new ones of a changed file, and the old ones of a removed file
-    keys = await affected_partitions(context, context.dataset_id, checked, [*fetched.changed, *fetched.removed])
+    # 6. Commit
+    snapshot_id = None
+    if changes is not None and session.has_uncommitted_changes:
+      for warning in changes.written.warnings:
+        await context.log(f"Warning: {warning}")
+      await context.log(_describe(changes))
+      snapshot_id = session.commit(f"job {context.job_id}: {changes.mode} ({changes.reason})", metadata={"job_id": context.job_id})
 
-    # 5. Write those partitions as new stores, from all archived files in their time range. If one fails, nothing is switched.
-    with context.progress_range(CHECK_PROGRESS, 1):
-      try:
-        written = await write_partitions(context, context.dataset_id, feature_type, variables, keys)
-      except PartitionError as error:
-        raise JobError(f"Nothing was written: {error}", result=result) from None
+    # 7. In one transaction: switch to the new snapshot, recompute the time and depth extents, increase the `version`, and mark the written files `ok`.
+    result.version = await switch(context, context.dataset_id, changes, snapshot_id, checked.passed)
+    if snapshot_id is not None and changes is not None:
+      result.write, result.written_from, result.snapshot_id = changes.mode, changes.written_from, snapshot_id
+      await context.log(f"Switched to the new data, the dataset's version is now {result.version}")
 
-    # 6. In one transaction: switch to the new stores, mark the written files `ok`, recompute the time and depth extents and increase the `version`.
-    switched = await switch_partitions(context, context.dataset_id, written, checked.passed)
-    result.years_written, result.years_removed, result.version = switched.years_written, switched.years_removed, switched.version
-    if switched.version != dataset.version:
-      await context.log(f"Switched to the new data, the dataset's version is now {switched.version}")
-
-    # 7. If a file failed, fail the job with the grouped problems, with the result of what was written
+    # 8. If a file failed, fail the job with the grouped problems
     if checked.failed:
       raise JobError(checked.error(), result=result)
+
     return result
+
+
+def _describe(changes: Update) -> str:
+  rows = changes.written.rows
+  if changes.mode == WriteMode.all:
+    return f"Wrote all data, {rows} time steps, as {changes.reason}"
+  start = changes.written_from.isoformat() if changes.written_from else "?"
+  if changes.mode == WriteMode.in_place:
+    return f"Rewrote {rows} time steps in place from {start}, as {changes.reason}"
+  return f"Rewrote the data from {start}, {rows} time steps, as {changes.reason}"

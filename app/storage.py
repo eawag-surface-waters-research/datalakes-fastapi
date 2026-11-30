@@ -11,11 +11,6 @@ def raw_dir(dataset_id: int) -> Path:
   return filesystem_root() / "raw" / str(dataset_id)
 
 
-def zarr_dir(dataset_id: int) -> Path:
-  """The dataset's Zarr stores, one folder per partition (year) with one store per job that wrote it: `{year}/{job_id}/`."""
-  return filesystem_root() / "zarr" / str(dataset_id)
-
-
 def repo_dir(dataset_id: int) -> Path:
   """The dataset's Icechunk repository"""
   return filesystem_root() / "icechunk" / str(dataset_id)

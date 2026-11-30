@@ -1,22 +1,22 @@
 import asyncio
-import shutil
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from enum import StrEnum
 
 import numpy as np
-import sqlalchemy as sa
+import xarray as xr
+from icechunk import Session
 from pydantic import BaseModel
-from sqlalchemy.dialects.postgresql import insert
-from sqlmodel import col, delete, select, update
+from sqlmodel import col, select, update
 
+from app.datastore import SourceFile, Written, array_names, rewrite_region, write
 from app.enums import FeatureType, FileStatus
 from app.file_checks import FileCheck, check_file
-from app.models import Dataset, DepthLayout, File, Partition, Variable
-from app.partitions import WrittenPartition, partition_bounds, partitions_between, write_partition
+from app.file_reading import depth_variable, time_variable
+from app.models import Dataset, File, Variable
 from app.schemas.variables import VariableCommon
-from app.storage import raw_dir, zarr_dir
+from app.storage import raw_dir
 from app.worker.context import JobContext, JobError
 
 MAX_GROUPS = 10  # problems listed in a job's error. The rest are counted
@@ -28,13 +28,20 @@ class FailedFile(BaseModel):
   error: str
 
 
-@dataclass
-class Switched:
-  """What `switch_partitions` changed."""
+class WriteMode(StrEnum):
+  all = "all"  # the whole dataset was written again
+  in_place = "in_place"  # the time steps of the changed files were written again in place
+  from_time = "from"  # everything from the first changed time step on was written again
 
-  years_written: list[int]  # years with a partition pointed at a new store
-  years_removed: list[int]  # years whose last partition was removed because it has no data any more
-  version: int  # the dataset's version afterwards
+
+@dataclass
+class Update:
+  """What `write_changes` wrote into a session, before it's committed."""
+
+  mode: WriteMode
+  written: Written
+  written_from: datetime | None  # where the rewritten data starts. `None` when everything was written
+  reason: str  # why it was written this way, for the job log
 
 
 @dataclass
@@ -45,7 +52,6 @@ class Checked:
   checks: dict[str, FileCheck]  # by path, every checked file
   failed: list[str]  # paths of the files that failed, including the unsupported ones when strict
   ignored: list[str]  # paths of the unsupported files of a built dataset
-  layouts: dict[str, int | None] = field(default_factory=dict)  # by path, the depth layout of each file that passed
 
   @property
   def passed(self) -> list[str]:
@@ -113,183 +119,138 @@ async def check_files(context: JobContext, dataset: Dataset, variables: list[Var
   return checked
 
 
-async def check_layouts_dont_overlap(context: JobContext, dataset_id: int) -> None:
+def affected_range(checked: Checked, old_files: list[File]) -> tuple[datetime, datetime] | None:
   """
-  Fails the job if files with different depths (depth layouts) cover the same time..
+  The time range whose data changes: that of the files that passed the checks and the one `old_files` had before the fetch (changed and removed files).
+  `None` if nothing changes.
   """
+  ranges = [(check.time_start, check.time_end) for check in checked.checks.values() if check.ok]  # the new files that passed the checks
+  ranges += [(file.time_start, file.time_end) for file in old_files]  # the old files that were changed or removed
+  ranges = [(start, end) for start, end in ranges if start is not None and end is not None]  # only the files that have a time range
+
+  if not ranges:
+    return None
+  return min(start for start, _ in ranges), max(end for _, end in ranges)  # the time range that covers all of them
+
+
+async def load_sources(context: JobContext, dataset_id: int) -> list[SourceFile]:
+  """The archived files whose data the dataset has: those that are `new` or `ok` and cover a time range."""
   async with context.session() as session:
-    query = select(File.path, File.time_start, File.time_end, File.depth_layout).where(
-      File.dataset_id == dataset_id, col(File.status).in_([FileStatus.new, FileStatus.ok]), col(File.depth_layout).is_not(None)
-    )
-    files = sorted((await session.exec(query)).all(), key=lambda file: file.time_start)
-
-  # in time order, a file overlaps another layout if it starts before the file that ends last so far has ended
-  latest = None
-  for file in files:
-    if latest is not None and file.time_start <= latest.time_end and file.depth_layout != latest.depth_layout:
-      raise JobError(
-        f"Nothing was written: {latest.path} (depth layout {latest.depth_layout}) and {file.path} (depth layout {file.depth_layout}) "
-        f"have different depths but both cover {file.time_start.isoformat()} to {min(file.time_end, latest.time_end).isoformat()}. "
-        "Fix the files so that only one depth layout covers each time."
-      )
-    if latest is None or file.time_end > latest.time_end:
-      latest = file
-
-
-type PartitionKey = tuple[int, int | None]  # (year, depth layout). The layout is `None` for a `timeSeries`
-
-
-def partition_label(key: PartitionKey) -> str:
-  year, layout = key
-  return str(year) if layout is None else f"{year} (depth layout {layout})"
-
-
-async def affected_partitions(context: JobContext, dataset_id: int, checked: Checked, old_files: list[File]) -> list[PartitionKey]:
-  """
-  The partitions to write: the years and depth layouts of the files that passed the checks, and the ones `old_files` had before
-  the fetch (changed and removed files), so their old data goes away. A dataset that has never been built writes every partition.
-  """
-  ranges = [(check.time_start, check.time_end, checked.layouts.get(path)) for path, check in checked.checks.items() if check.ok]
-  ranges += [(file.time_start, file.time_end, file.depth_layout) for file in old_files]
-  keys: set[PartitionKey] = {(year, layout) for start, end, layout in ranges if start and end for year in partitions_between(start, end)}
-
-  if checked.strict:
-    # the dataset has never been built, so write every partition that has data in the archive, even if no new file covers it
-    async with context.session() as session:
-      keys |= set((await session.exec(select(Partition.year, Partition.layout).where(Partition.dataset_id == dataset_id))).all())
-
-  return sorted(keys, key=lambda key: (key[0], key[1] or 0))
-
-
-def store_path(key: PartitionKey, job_id: int) -> str:
-  """Where a partition's store goes, relative to the dataset's `zarr_dir`: `{year}/{job_id}`, or `{year}/{layout}/{job_id}`."""
-  year, layout = key
-  return f"{year}/{job_id}" if layout is None else f"{year}/{layout}/{job_id}"
-
-
-async def write_partitions(
-  context: JobContext, dataset_id: int, feature_type: FeatureType, variables: list[Variable], keys: list[PartitionKey]
-) -> list[WrittenPartition]:
-  """
-  Writes each partition to a new store, from every archived file that is `new` or `ok`, overlaps the year and
-  has the partition's depth layout. If writing fails, the stores this job wrote are deleted and the error is raised.
-  Reports progress from 0 to 1.
-  """
-  async with context.session() as session:
-    # the files that are `new` or `ok` and have a time range
-    query = select(File.path, File.time_start, File.time_end, File.depth_layout).where(
+    query = select(File.path, File.time_start, File.time_end).where(
       File.dataset_id == dataset_id, col(File.status).in_([FileStatus.new, FileStatus.ok]), col(File.time_start).is_not(None)
     )
-    files = list((await session.exec(query)).all())
-
-  if keys:
-    await context.log(f"Writing {len(keys)} partitions: {', '.join(map(partition_label, keys))}")
+    rows = (await session.exec(query.order_by(col(File.path)))).all()
 
   archive = raw_dir(dataset_id)
-
-  written: list[WrittenPartition] = []
-  targets: list[Path] = []
-  try:
-    for done, key in enumerate(keys, start=1):
-      year, layout = key
-      start, end = partition_bounds(year)
-      paths = [
-        archive / path for path, time_start, time_end, depth_layout in files if time_start < end and time_end >= start and depth_layout == layout
-      ]
-      target = zarr_dir(dataset_id) / store_path(key, context.job_id)
-      targets.append(target)
-
-      # in a thread, so the event loop stays free while the files are read and the store is written
-      partition = await asyncio.to_thread(write_partition, paths, variables, feature_type, year, target)
-      partition.layout = layout
-      written.append(partition)
-
-      for warning in partition.warnings:
-        await context.log(f"Warning: {warning}")
-      if partition.rows:
-        await context.log(f"{partition_label(key)}: {partition.rows} time steps from {len(paths)} files")
-      else:
-        await context.log(f"{partition_label(key)}: no data any more, the partition is removed")
-      await context.progress(done / len(keys))
-  except BaseException:
-    # if writing fails, delete the stores this job wrote and raise the error
-    for target in targets:
-      shutil.rmtree(target, ignore_errors=True)
-    raise
-  return written
+  return [SourceFile(path=archive / path, time_start=start, time_end=end) for path, start, end in rows if end is not None]
 
 
-async def switch_partitions(context: JobContext, dataset_id: int, written: list[WrittenPartition], passed: list[str]) -> Switched:
+def write_changes(
+  session: Session,
+  sources: list[SourceFile],
+  variables: list[Variable],
+  feature_type: FeatureType,
+  checked: Checked,
+  affected: tuple[datetime, datetime] | None,
+  build_everything_reason: str | None,
+) -> Update | None:
   """
-  In one transaction: points the partitions at the stores this job wrote (removing the ones without data), marks the files that
-  passed the checks `ok`, and, if a partition changed, recomputes the dataset's time and depth extents from its partitions and increases its
-  `version`. `built_at` is set if any data was written.
+  Writes the changed data into the session in the cheapest way possible:
+  1. Everything, if `build_everything_reason` says why (e.g. the dataset was never written), if the store has no data, if the dataset's
+     variables differ from the store's, or if the files have depths the store's depth axis doesn't have.
+  2. Otherwise, the `affected` time steps in place, if the files still have exactly the time steps the store has there.
+  3. Otherwise, everything from the start of `affected` on.
+
+  Returns `None` if there is nothing to write.
   """
-  years_written: set[int] = set()
-  removed_years: set[int] = set()
-  changed = False  # whether a partition was written or removed
+  time_name = time_variable(variables).name
+  depth_var = depth_variable(variables, feature_type)
+  current_var_names = array_names(session)
+  has_data = time_name in current_var_names
+
+  store_depths = None
+  if has_data and depth_var is not None and depth_var.name in current_var_names:
+    store_depths = xr.open_zarr(session.store, consolidated=False, chunks=None)[depth_var.name].values
+
+  depths = None if depth_var is None else _depth_axis(store_depths, checked)
+  expected_var_names = {
+    variable.name for variable in variables if variable.name != time_name and (depth_var is None or variable.name != depth_var.name)
+  }
+
+  if build_everything_reason is None:
+    if not has_data:
+      build_everything_reason = "the store has no data yet"
+    elif not expected_var_names <= current_var_names or current_var_names - expected_var_names - {time_name} - (
+      {depth_var.name} if depth_var else set()
+    ):
+      build_everything_reason = "the dataset's variables changed"
+    elif depth_var is not None and (store_depths is None or not np.array_equal(store_depths, depths)):
+      build_everything_reason = "a file has depths the dataset didn't have yet"
+
+  if build_everything_reason is not None:
+    if not sources and not has_data:
+      return None  # nothing to write, the dataset has no data and no files
+    # write everything
+    return Update(WriteMode.all, write(session, sources, variables, feature_type, depths), None, build_everything_reason)
+
+  if affected is None:
+    return None
+
+  start, end = affected
+  written = rewrite_region(session, sources, variables, feature_type, depths, start, end)  # rewrite the affected time steps in place if possible
+  if written is not None:
+    # the changed files have the same time steps as before, so they were rewritten in place
+    return Update(WriteMode.in_place, written, start, "the changed files have the same time steps as before")
+
+  # could not rewrite in place, so everything from the first changed time step on is rewritten
+  written = write(session, sources, variables, feature_type, depths, start)
+  return Update(WriteMode.from_time, written, start, "the changed files add or remove time steps")
+
+
+async def switch(context: JobContext, dataset_id: int, changes: Update | None, snapshot_id: str | None, passed: list[str]) -> int:
+  """
+  In one transaction: points the dataset at the committed snapshot with the extents of its data, increases its `version` and
+  marks the files that passed the checks `ok`.
+  `built_at` is set if the dataset has data.
+  Without a snapshot (nothing was written) only the files are marked.
+
+  Returns the dataset's version.
+  """
   async with context.session() as session:
-    for partition in written:
-      key = (partition.year, partition.layout)
-      if not partition.rows:
-        # no data in the partition any more, so remove it if it exists
-        statement = delete(Partition).where(
-          col(Partition.dataset_id) == dataset_id, col(Partition.year) == partition.year, col(Partition.layout).is_not_distinct_from(partition.layout)
-        )
-        if (await session.exec(statement)).rowcount:
-          removed_years.add(partition.year)
-          changed = True
-        continue
-
-      # insert the partition, or update it if it already exists
-      values = {
-        "path": store_path(key, context.job_id),
-        "rows": partition.rows,
-        "time_start": partition.time_start,
-        "time_end": partition.time_end,
-        "depth_min": partition.depth_min,
-        "depth_max": partition.depth_max,
-      }
-      statement = insert(Partition).values(dataset_id=dataset_id, year=partition.year, layout=partition.layout, **values)
-      statement = statement.on_conflict_do_update(index_elements=["dataset_id", "year", "layout"], set_={**values, "updated_at": sa.func.now()})
-      await session.exec(statement)
-      years_written.add(partition.year)
-      changed = True
-
-    # a year is only removed when none of its partitions (one per depth layout) is left
-    if removed_years:
-      remaining = select(Partition.year).where(Partition.dataset_id == dataset_id, col(Partition.year).in_(removed_years))
-      removed_years -= set((await session.exec(remaining)).all())
-
     if passed:
       # mark the files that passed the checks `ok` and clear their error. The others stay `new` or `failed`
-      await session.exec(update(File).where(col(File.dataset_id) == dataset_id, col(File.path).in_(passed)).values(status=FileStatus.ok, error=None))
+      statement = update(File).where(col(File.dataset_id) == dataset_id, col(File.path).in_(passed)).values(status=FileStatus.ok, error=None)
+      await session.exec(statement)
 
-    if changed:
-      # the extent is recomputed from every partition, so it shrinks when data is removed, and is `null` when none is left
-      extent = select(
-        sa.func.min(Partition.time_start), sa.func.max(Partition.time_end), sa.func.min(Partition.depth_min), sa.func.max(Partition.depth_max)
-      ).where(Partition.dataset_id == dataset_id)
-      time_start, time_end, depth_min, depth_max = (await session.exec(extent)).one()
+    if snapshot_id is not None and changes is not None:
+      written = changes.written
       values = {
-        "time_start": time_start,
-        "time_end": time_end,
-        "depth_min": depth_min,
-        "depth_max": depth_max,
+        "snapshot_id": snapshot_id,
+        "time_start": written.time_start,
+        "time_end": written.time_end,
+        "depth_min": written.depth_min,
+        "depth_max": written.depth_max,
         "version": col(Dataset.version) + 1,
       }
-
-      if years_written:
+      if written.time_start is not None:
         values["built_at"] = datetime.now(UTC)
 
       statement = update(Dataset).where(col(Dataset.id) == dataset_id).values(**values).returning(col(Dataset.version))
       version = (await session.exec(statement)).scalar_one()
     else:
-      # no partition changed, so the version is not increased
       version = (await session.exec(select(Dataset.version).where(Dataset.id == dataset_id))).one()
 
     await session.commit()
-  return Switched(years_written=sorted(years_written), years_removed=sorted(removed_years), version=version)
+  return version
+
+
+def _depth_axis(store_depths: np.ndarray | None, checked: Checked) -> np.ndarray:
+  """The sorted union of the store's depths and those of the files that passed the checks. Missing depths (NaN) are left out."""
+  values = [np.asarray(check.depths, dtype="float64") for check in checked.checks.values() if check.ok and check.depths is not None]
+  if store_depths is not None:
+    values.append(np.asarray(store_depths, dtype="float64"))
+  depths = np.unique(np.concatenate(values)) if values else np.array([], dtype="float64")
+  return depths[np.isfinite(depths)]
 
 
 def file_error(check: FileCheck) -> str:
@@ -327,17 +288,9 @@ async def _log(context: JobContext, checked: Checked) -> None:
 
 
 async def _record(context: JobContext, dataset_id: int, checked: Checked) -> None:
-  """
-  Updates the checked files in the index, in one transaction. A passing file with depths gets the depth layout with exactly the
-  same depths, and a new layout is added for depths that haven't been seen yet.
-  """
-  new_layouts = []
+  """Updates the checked files in the index, in one transaction."""
   async with context.session() as session:
-    layouts = {
-      tuple(layout.depths): layout.number for layout in (await session.exec(select(DepthLayout).where(DepthLayout.dataset_id == dataset_id))).all()
-    }
     for path, check in checked.checks.items():
-      layout = None
       if path in checked.ignored:
         values = {"status": FileStatus.ignored, "error": file_error(check)}
       elif not check.ok:
@@ -345,39 +298,6 @@ async def _record(context: JobContext, dataset_id: int, checked: Checked) -> Non
       else:
         # stays `new` until its data is written. Clears the error of a file that failed before
         values = {"status": FileStatus.new, "error": None}
-        if check.depths is not None:
-          layout = _find_layout(layouts, check.depths)
-          if layout is None:
-            layout = max(layouts.values(), default=0) + 1
-            layouts[check.depths] = layout
-            session.add(DepthLayout(dataset_id=dataset_id, number=layout, depths=list(check.depths)))
-            new_layouts.append((layout, check.depths, path))
-
-        checked.layouts[path] = layout
-      values |= {"time_start": check.time_start, "time_end": check.time_end, "depth_layout": layout}
+      values |= {"time_start": check.time_start, "time_end": check.time_end}
       await session.exec(update(File).where(col(File.dataset_id) == dataset_id, col(File.path) == path).values(**values))
     await session.commit()
-
-  for number, depths, path in new_layouts:
-    await context.log(f"New depth layout {number}: {_describe_depths(depths)}, first in {path}")
-
-
-def _find_layout(layouts: dict[tuple[float, ...], int], depths: tuple[float, ...]) -> int | None:
-  """The number of the layout with exactly these depths (NaN equal to NaN), or `None`."""
-  if depths in layouts:
-    # the depths are exactly the same as a known layout,
-    return layouts[depths]
-
-  for known, number in layouts.items():
-    if len(known) == len(depths) and np.array_equal(
-      known, depths, equal_nan=True
-    ):  # the depths are the same as a known layout, but with NaN in different places
-      return number
-  return None
-
-
-def _describe_depths(depths: tuple[float, ...]) -> str:
-  values = np.asarray(depths)
-  if not np.isfinite(values).any():
-    return f"{len(depths)} depths"
-  return f"{len(depths)} depths from {np.nanmin(values):g} to {np.nanmax(values):g}"

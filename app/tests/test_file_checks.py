@@ -203,3 +203,22 @@ def test_depths_are_recorded_for_the_depth_variable(tmp_path):
   path = write(tmp_path, dataset())
   assert check_file(path, VARIABLES).depths is None  # without a depth variable, e.g. for a timeSeries
   assert check_file(path, VARIABLES, VARIABLES[1]).depths == (0.5, 1.0)
+
+
+def test_missing_depths_are_nan(tmp_path):
+  ds = dataset().assign_coords(depth=("depth", [0.5, -999.0], {"units": "m", "missing_value": -999.0}))
+  check = check_file(write(tmp_path, ds), VARIABLES, VARIABLES[1])
+  assert check.ok
+  assert np.array_equal(check.depths, [0.5, np.nan], equal_nan=True)
+
+
+def test_repeated_depths(tmp_path):
+  ds = dataset().assign_coords(depth=("depth", [1.0, 1.0], {"units": "m"}))
+  check = check_file(write(tmp_path, ds), VARIABLES, VARIABLES[1])
+  assert codes(check) == [ProblemCode.duplicate_depths]
+  assert check.problems[0].message == "L2_202410.nc: depth variable 'depth' has the same value more than once: 1. Each depth must occur once"
+
+
+def test_repeated_missing_depths_are_fine(tmp_path):
+  ds = dataset().assign_coords(depth=("depth", [np.nan, np.nan], {"units": "m"}))
+  assert check_file(write(tmp_path, ds), VARIABLES, VARIABLES[1]).ok

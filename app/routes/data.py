@@ -12,10 +12,10 @@ from sqlmodel import col, select
 from app.database import SessionDep
 from app.enums import DataFormat, DatasetKind, FeatureType, VariableRole
 from app.errors import ApiError, ErrorResponse, not_found
+from app.file_reading import depth_variable
 from app.models import Dataset, Parameter, Variable
 from app.openapi import PUBLIC_TAG
 from app.params import parse_time_range
-from app.partitions import depth_variable
 from app.reading import Data, in_read_pool, read_data
 from app.repos import snapshot_store
 from app.schemas.data import DataResponse

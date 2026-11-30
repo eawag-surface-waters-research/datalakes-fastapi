@@ -2201,7 +2201,7 @@ paths:
 
         1. Lists the source and compares it with the file index. A file is **new** if the index doesn't have it, **changed** if its size or modified time differs, and **removed** if it's no longer in the source. Only the files directly in the source's folder count: if subfolders have appeared since the source was set, the files in them are skipped and the log has a warning naming the subfolders. The job doesn't fail because of them.
         2. Copies new and changed files into the dataset's archive, replacing the old copy of a changed file. Removed files are deleted from the archive and from the index. New and changed files are marked `new` in the index.
-        3. Processes the files marked `new` into the dataset's data, one Zarr store per year, and for a `timeSeriesProfile` per year and depth layout (see `depth_layout` in the file index). Only the partitions that new, changed and removed files touch are written again: a changed file replaces the data of its old version, and a removed file's data is taken out. The dataset's time and depth extents are recomputed, so they can shrink. Its `version` goes up if any data changed.
+        3. Processes the files marked `new` into the dataset's data, kept in an Icechunk repository. Only the time range that new, changed and removed files touch is written again: in place if the files still have the same time steps there, otherwise everything from its start on. A changed file replaces the data of its old version, and a removed file's data is taken out. A `timeSeriesProfile` has one depth axis with every depth its files have had: a file with new depths writes all the data again. The dataset's time and depth extents are recomputed, so they can shrink. Its `version` goes up if any data changed.
 
         **The dataset needs variables first** (422 `no_variables`). To set up a new dataset, use `fetch`, `inspect`, create the variables and `rebuild` instead.
 
@@ -2360,7 +2360,7 @@ paths:
                   status: failed
                   progress: 1
                   error: "1 of 3 new files failed the checks and were skipped\n- 1 of 3 files: no variable 'temp' (source of 'temperature') (L2_ThermistorChain_202410.nc)"
-                  log: "Listing the source\n3 new, 0 changed, 0 removed and 64 unchanged files\nCopying 3 files (54632118 bytes)\nDone: copied 3 files (54632118 bytes), removed 0\nChecking 3 new files against 4 variables\n2 files passed the checks, 1 failed\nWriting 1 partitions: 2024\n2024: 43200 time steps from 10 files\nSwitched to the new data, the dataset's version is now 42"
+                  log: "Listing the source\n3 new, 0 changed, 0 removed and 64 unchanged files\nCopying 3 files (54632118 bytes)\nDone: copied 3 files (54632118 bytes), removed 0\nChecking 3 new files against 4 variables\n2 files passed the checks, 1 failed\nWriting the data\nRewrote the data from 2024-10-29T00:00:00+00:00, 288 time steps, as the changed files add or remove time steps\nSwitched to the new data, the dataset's version is now 42"
                   result:
                     files_new: 3
                     files_changed: 0
@@ -2372,8 +2372,9 @@ paths:
                     files_failed:
                       - path: L2_ThermistorChain_202410.nc
                         error: "no variable 'temp' (source of 'temperature')"
-                    years_written: [2024]
-                    years_removed: []
+                    write: from
+                    written_from: "2024-10-29T00:00:00Z"
+                    snapshot_id: VY76P925PRY57WFEK410
                     version: 42
                   created_at: "2024-10-30T00:00:02Z"
                   started_at: "2024-10-30T00:00:03Z"
@@ -2523,7 +2524,6 @@ paths:
                   modified_at: "2024-10-01T00:12:41Z"
                   time_start: "2024-09-01T00:00:00Z"
                   time_end: "2024-09-30T23:50:00Z"
-                  depth_layout: 2
                   status: ok
                   error: null
                 - id: 20412
@@ -2533,7 +2533,6 @@ paths:
                   modified_at: "2024-10-30T00:00:01Z"
                   time_start: null
                   time_end: null
-                  depth_layout: null
                   status: failed
                   error: "variable 'temp' (source of 'temperature') is missing. Add it to the file, or change the variable's source_name."
         "400":
@@ -3573,7 +3572,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/FetchResult"
         - type: object
-          required: [files_checked, files_ignored, files_failed, years_written, years_removed, version]
+          required: [files_checked, files_ignored, files_failed, write, written_from, snapshot_id, version]
           properties:
             files_checked:
               type: integer
@@ -3595,21 +3594,22 @@ components:
                   error:
                     type: string
                     description: Every problem found in the file, one per line, each naming the variable, what was expected and what was found.
-            years_written:
-              type: array
-              description: The years with a partition written to a new store. Only the years that new, changed and removed files touch. A `timeSeriesProfile` year with several depth layouts is listed once.
-              items:
-                type: integer
-              examples: [[2024]]
-            years_removed:
-              type: array
-              description: The years removed because no file has data in them any more. A `timeSeriesProfile` year is only listed when none of its depth layouts has data left.
-              items:
-                type: integer
-              examples: [[]]
+            write:
+              type: [string, "null"]
+              enum: [all, in_place, from, null]
+              description: How the data was written. `all` of it (a first build, new variables or new depths), the changed time steps `in_place` (the changed files have the same time steps as before), or everything `from` `written_from` on (time steps were added or removed). `null` if nothing changed.
+              examples: [from]
+            written_from:
+              type: [string, "null"]
+              format: date-time
+              description: Where the rewritten data starts. `null` when all of it, or nothing, was written.
+              examples: ["2024-10-30T00:00:00Z"]
+            snapshot_id:
+              type: [string, "null"]
+              description: The snapshot of the dataset's Icechunk repository that holds the new data. `null` if nothing changed.
             version:
               type: integer
-              description: The dataset's version after the job. It goes up when a partition is written or removed.
+              description: The dataset's version after the job. It goes up when the data changes.
 
     # -------------------------------------------------------------------------
     # Sources
@@ -4043,7 +4043,7 @@ components:
     File:
       type: object
       description: A file in the dataset's archive, copied from its source. The archive mirrors the source, so a file that is removed from the source is removed from the archive and this index at the next sync.
-      required: [id, dataset_id, path, size, modified_at, time_start, time_end, depth_layout, status, error]
+      required: [id, dataset_id, path, size, modified_at, time_start, time_end, status, error]
       properties:
         id:
           type: integer
@@ -4068,12 +4068,6 @@ components:
           type: [string, "null"]
           format: date-time
           description: Time of the file's last value. `null` until the file is processed.
-        depth_layout:
-          type: [integer, "null"]
-          minimum: 1
-          description: |
-            For datasets with a depth, the depth layout the file belongs to (1, 2, …). Files with exactly the same depths share a layout, and a new one starts when a file has depths not seen before, e.g. when a thermistor chain is redeployed with its sensors moved. Depths that come back get their old layout. Reads across layouts are joined into one response, so this only shows where the axis changed. `null` until the file is processed, and for datasets without a depth.
-          examples: [2]
         status:
           $ref: "#/components/schemas/FileStatus"
         error:
@@ -6243,7 +6237,7 @@ components:
         status: failed
         progress: 1
         error: "1 of 3 new files failed the checks and were skipped\n- 1 of 3 files: no variable 'temp' (source of 'temperature') (L2_ThermistorChain_202410.nc)"
-        log: "Listing the source\n3 new, 0 changed, 0 removed and 64 unchanged files\nCopying 3 files (54632118 bytes)\nDone: copied 3 files (54632118 bytes), removed 0\nChecking 3 new files against 4 variables\n2 files passed the checks, 1 failed\nWriting 1 partitions: 2024\n2024: 43200 time steps from 10 files\nSwitched to the new data, the dataset's version is now 42"
+        log: "Listing the source\n3 new, 0 changed, 0 removed and 64 unchanged files\nCopying 3 files (54632118 bytes)\nDone: copied 3 files (54632118 bytes), removed 0\nChecking 3 new files against 4 variables\n2 files passed the checks, 1 failed\nWriting the data\nRewrote the data from 2024-10-29T00:00:00+00:00, 288 time steps, as the changed files add or remove time steps\nSwitched to the new data, the dataset's version is now 42"
         result:
           files_new: 3
           files_changed: 0
@@ -6255,8 +6249,9 @@ components:
           files_failed:
             - path: L2_ThermistorChain_202410.nc
               error: "no variable 'temp' (source of 'temperature')"
-          years_written: [2024]
-          years_removed: []
+          write: from
+          written_from: "2024-10-29T00:00:00Z"
+          snapshot_id: VY76P925PRY57WFEK410
           version: 42
         created_at: "2024-10-30T00:00:02Z"
         started_at: "2024-10-30T00:00:03Z"

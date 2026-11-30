@@ -6,7 +6,6 @@ from app.models.files import File
 from app.models.issues import Issue
 from app.models.jobs import Job, RegenerateRun
 from app.models.maintenance import CatalogueVersion, SyncToken
-from app.models.partitions import DepthLayout, Partition
 from app.models.sites import Site
 from app.models.sources import Source
 from app.models.variables import Variable
@@ -18,7 +17,6 @@ __all__ = [
   "CollectionDataset",
   "Coverage",
   "Dataset",
-  "DepthLayout",
   "Export",
   "File",
   "Issue",
@@ -26,7 +24,6 @@ __all__ = [
   "License",
   "Organisation",
   "Parameter",
-  "Partition",
   "Person",
   "RegenerateRun",
   "Site",

@@ -7,10 +7,10 @@ import zarr
 
 from app import datastore
 from app.datastore import SourceFile, rewrite_region, write
+from app.file_reading import DataError, read_file
 from app.inspection import utc_datetime
-from app.partitions import PartitionError, read_file
 from app.repos import BRANCH, open_or_create_repo
-from app.tests.test_partitions import (
+from app.tests.test_file_reading import (
   DEPTH,
   NEW_YEAR_2024,
   PROFILE_TEMPERATURE,
@@ -270,7 +270,7 @@ def test_profile_depths_that_are_nan_are_dropped(filesystem):
 def test_profile_depths_that_repeat_fail(filesystem):
   a = profile(filesystem / "a.nc", 0, [1.0, 1.0], [[1.0, 2.0]])
   repo = open_or_create_repo(1)
-  with pytest.raises(PartitionError, match="a.nc: the depth variable 'depth' has the same value more than once"):
+  with pytest.raises(DataError, match="a.nc: the depth variable 'depth' has the same value more than once"):
     write(repo.writable_session(BRANCH), [a], PROFILE_VARIABLES, TSP, np.array([1.0]))
 
 
@@ -295,3 +295,11 @@ def test_profile_variables_on_time_only(filesystem):
   ds = load(repo)
   assert ds["surface"].dims == ("time",)
   assert ds["surface"].values.tolist() == [0.5]
+
+
+def test_profile_depths_that_arent_on_the_axis_fail(filesystem):
+  # the depth axis comes from the file checks. If a file somehow has other depths, its values must not be dropped silently
+  a = profile(filesystem / "a.nc", 0, [1.0, 5.0], [[1.0, 5.0]])
+  repo = open_or_create_repo(1)
+  with pytest.raises(DataError, match="a.nc: has depths that aren't on the dataset's depth axis: 5. Rebuild the dataset"):
+    write(repo.writable_session(BRANCH), [a], PROFILE_VARIABLES, TSP, np.array([1.0]))

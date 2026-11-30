@@ -20,6 +20,5 @@ class File(FileBase, table=True):
   dataset_id: int = Field(foreign_key="datasets.id", ondelete="CASCADE")
   time_start: datetime | None = Field(default=None, sa_type=TIMESTAMPTZ)
   time_end: datetime | None = Field(default=None, sa_type=TIMESTAMPTZ)
-  depth_layout: int | None = Field(default=None, ge=1)
   status: FileStatus = Field(default=FileStatus.new, sa_type=enum_type(FileStatus, "file_status"), sa_column_kwargs={"server_default": "new"})
   error: str | None = Field(default=None, sa_type=sa.Text)

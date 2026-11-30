@@ -45,12 +45,12 @@ def write_archive(filesystem: Path, dataset_id: int) -> Path:
   return archive
 
 
-def write_zarr(filesystem: Path, dataset_id: int) -> Path:
-  """Stand-ins for two Zarr stores of a year."""
-  root = filesystem / "zarr" / str(dataset_id)
-  for job_id in [1, 2]:
-    (root / "2024" / str(job_id)).mkdir(parents=True)
-    (root / "2024" / str(job_id) / "zarr.json").write_text("{}")
+def write_repo(filesystem: Path, dataset_id: int) -> Path:
+  """Stand-ins for two files of an Icechunk repository."""
+  root = filesystem / "icechunk" / str(dataset_id)
+  (root / "chunks").mkdir(parents=True)
+  (root / "repo").write_text("repo")
+  (root / "chunks" / "1").write_text("chunk")
   return root
 
 
@@ -68,9 +68,9 @@ async def test_deleting_a_dataset_deletes_its_files(worker_engine, worker_client
   dataset_id = (await worker_client.post("/datasets", json={"title": "Thermistor chain"})).json()["id"]
   other_id = (await worker_client.post("/datasets", json={"title": "Other"})).json()["id"]
   archive = write_archive(filesystem, dataset_id)
-  zarr = write_zarr(filesystem, dataset_id)
+  repo = write_repo(filesystem, dataset_id)
   other_archive = write_archive(filesystem, other_id)
-  other_zarr = write_zarr(filesystem, other_id)
+  other_repo = write_repo(filesystem, other_id)
 
   assert (await worker_client.delete(f"/datasets/{dataset_id}")).status_code == 204
   assert archive.exists()  # the API doesn't touch the files, the worker does
@@ -81,10 +81,10 @@ async def test_deleting_a_dataset_deletes_its_files(worker_engine, worker_client
   assert job.status == JobStatus.succeeded
   assert job.result == {"files_deleted": 5}
   assert not archive.exists()
-  assert not zarr.exists()
+  assert not repo.exists()
   assert (filesystem / "raw").is_dir()
   assert sorted(path.name for path in other_archive.rglob("*.nc")) == ["a.nc", "b.nc", "c.nc"]  # other datasets keep their files
-  assert len(list(other_zarr.rglob("zarr.json"))) == 2
+  assert sorted(path.name for path in other_repo.rglob("*") if path.is_file()) == ["1", "repo"]
 
 
 async def test_cleanup_without_files_succeeds(worker_engine, make_worker, filesystem):
