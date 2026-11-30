@@ -70,7 +70,7 @@ def write_partition(
   The time steps are sorted. A time step that's in several files (or several times in one) keeps the values of the file that
   sorts last by path. The files must have passed `check_file`.
   """
-  time_name = _time_variable(variables).name
+  time_name = time_variable(variables).name
   depth_var = depth_variable(variables, feature_type)
   start, end = (np.datetime64(bound.replace(tzinfo=None), "ns") for bound in partition_bounds(year))
 
@@ -127,13 +127,13 @@ def read_file(path: Path, variables: Sequence[VariableCommon], feature_type: Fea
   if feature_type not in SUPPORTED_FEATURE_TYPES:
     raise PartitionError(f"{feature_type} datasets can't be written yet")
 
-  time_variable = _time_variable(variables)
+  time_var = time_variable(variables)
   depth_var = depth_variable(variables, feature_type)
 
   with xr.open_dataset(path, decode_times=False, decode_timedelta=False, mask_and_scale=True) as ds:
-    time = ds.variables[time_variable.source_name]
+    time = ds.variables[time_var.source_name]
     if time.ndim != 1:
-      raise PartitionError(f"{path.name}: time variable '{time_variable.source_name}' has dimensions ({_dims(time)}), a {feature_type} needs one")
+      raise PartitionError(f"{path.name}: time variable '{time_var.source_name}' has dimensions ({_dims(time)}), a {feature_type} needs one")
     time_dim = time.dims[0]
 
     depth_dim = None
@@ -146,7 +146,7 @@ def read_file(path: Path, variables: Sequence[VariableCommon], feature_type: Fea
       depth_dim = depth.dims[0]
 
     # a variable's dimensions in the file, and what they're called in the store
-    names = {time_dim: time_variable.name}
+    names = {time_dim: time_var.name}
     allowed = [(time_dim,)]
     if depth_var is not None:
       names[depth_dim] = depth_var.name
@@ -154,7 +154,7 @@ def read_file(path: Path, variables: Sequence[VariableCommon], feature_type: Fea
 
     data: dict[str, tuple[tuple, np.ndarray, dict[str, Any]]] = {}  # variable name -> (dims, values, attrs)
     for variable in variables:
-      if variable is time_variable or variable is depth_var:
+      if variable is time_var or variable is depth_var:
         continue
 
       var = ds.variables[variable.source_name]
@@ -168,16 +168,16 @@ def read_file(path: Path, variables: Sequence[VariableCommon], feature_type: Fea
       data[variable.name] = (dims, _apply_decoding(np.asarray(var.values), variable.decoding), _attrs(variable))
 
     times = _decode_times(time)
-    coords = {time_variable.name: ((time_variable.name,), times, _attrs(time_variable, unit=False))}
+    coords = {time_var.name: ((time_var.name,), times, _attrs(time_var, unit=False))}
     if depth_var is not None:
       depths = _apply_decoding(np.asarray(ds.variables[depth_var.source_name].values), depth_var.decoding)
       coords[depth_var.name] = ((depth_var.name,), depths, _attrs(depth_var))
 
     out = xr.Dataset(data, coords=coords)
-    return out.isel({time_variable.name: ~np.isnat(times)})  # leave out the time steps that have no time after decoding
+    return out.isel({time_var.name: ~np.isnat(times)})  # leave out the time steps that have no time after decoding
 
 
-def _time_variable(variables: Sequence[VariableCommon]) -> VariableCommon:
+def time_variable(variables: Sequence[VariableCommon]) -> VariableCommon:
   times = [variable for variable in variables if variable.role == VariableRole.time]
   if len(times) != 1:
     raise PartitionError(f"a dataset needs exactly one time variable, it has {len(times)}")
@@ -192,7 +192,7 @@ def depth_variable(variables: Sequence[VariableCommon], feature_type: FeatureTyp
   if feature_type != FeatureType.time_series_profile:
     return None
 
-  time_dims = _time_variable(variables).dimensions
+  time_dims = time_variable(variables).dimensions
   depths = [
     variable
     for variable in variables
