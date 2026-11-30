@@ -1,5 +1,5 @@
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import ANY
 
@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app import repos
 from app.enums import FeatureType, FileStatus, JobStatus, JobType, VariableRole
 from app.models import Dataset, Job, Variable
 from app.repos import BRANCH, open_repo, snapshot_store
@@ -665,3 +666,19 @@ async def test_a_commit_the_dataset_never_switched_to_is_undone(worker_engine, m
   data = await read_data(worker_engine, dataset_id)
   assert "stray" not in data
   assert data["time"].size == 4
+
+
+async def test_a_sync_cleans_up_old_snapshots(worker_engine, make_worker, bucket, filesystem, tmp_path, monkeypatch):
+  monkeypatch.setattr(repos, "KEEP", timedelta(0))  # no waiting: the newest snapshot is K, and everything before it expires
+  bucket.put("a.nc", netcdf(tmp_path))
+  dataset_id = await add_dataset(worker_engine, bucket)
+  await add_variables(worker_engine, dataset_id)
+  first = await sync(worker_engine, make_worker, dataset_id)
+  assert "Cleaned up" not in first.log  # a single snapshot: nothing older to expire
+
+  bucket.put("b.nc", netcdf(tmp_path, start=START + 86_400))
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  assert "Cleaned up the repository: expired 1 snapshots, deleted " in job.log
+  assert commits(dataset_id) == 2  # the empty start and this sync's
+  assert (await read_data(worker_engine, dataset_id))["time"].size == 4

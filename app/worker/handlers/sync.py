@@ -5,7 +5,7 @@ from pydantic import Field
 
 from app.enums import JobType
 from app.file_reading import SUPPORTED_FEATURE_TYPES, DataError, depth_variable
-from app.repos import BRANCH, open_or_create_repo
+from app.repos import BRANCH, clean_up, open_or_create_repo
 from app.worker.build import (
   FailedFile,
   Update,
@@ -133,7 +133,20 @@ class SyncHandler(Handler[NoParams]):
       result.write, result.written_from, result.snapshot_id = changes.mode, changes.written_from, snapshot_id
       await context.log(f"Switched to the new data, the dataset's version is now {result.version}")
 
-    # 8. If a file failed, fail the job with the grouped problems
+      # 8. Delete what old snapshots used.
+      try:
+        cleanup = clean_up(repo)
+      except Exception as error:  # noqa: BLE001
+        await context.log(f"Warning: cleaning up the repository failed, it's tried again at the next sync: {error}")
+      else:
+        if cleanup is not None:
+          summary = cleanup.summary
+          await context.log(
+            f"Cleaned up the repository: expired {cleanup.snapshots_expired} snapshots, deleted {summary.chunks_deleted} chunks "
+            f"({summary.bytes_deleted / 1e6:.1f} MB)"
+          )
+
+    # 9. If a file failed, fail the job with the grouped problems
     if checked.failed:
       raise JobError(checked.error(), result=result)
 
