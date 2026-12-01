@@ -7,6 +7,7 @@ The variables are the schema every file must match:
 - Where the variable has a `unit`, the file's `units` attribute is the same string, apart from surrounding whitespace. If `units` is a list, its first value counts.
 - Time variables have CF units, e.g. `seconds since 1970-01-01 00:00:00`, and their values decode.
 - The depth variable of a `timeSeriesProfile` has no value twice. Missing depths (NaN after decoding) don't count.
+  A `profile`'s depth coordinate may repeat values, as a cast goes down and up again.
 
 A file collects all its problems.
 Variables in the file that the dataset doesn't use are allowed, but they're named in a warning.
@@ -63,7 +64,9 @@ class FileCheck:
   warnings: list[str] = field(default_factory=list)
   time_start: datetime | None = None  # the time the file covers, from its time variable. `None` if it can't be decoded
   time_end: datetime | None = None
-  depths: tuple[float, ...] | None = None  # the decoded values of the depth variable, if one was given and it's 1-D. NaN where missing
+  depths: tuple[float, ...] | None = None  # a timeSeriesProfile's: the decoded values of the depth variable, if it's 1-D. NaN where missing
+  depth_min: float | None = None  # the range of the depth variable's valid values, if one was given. `None` if it has none
+  depth_max: float | None = None
 
   @property
   def ok(self) -> bool:
@@ -75,10 +78,12 @@ class FileCheck:
     return any(problem.code == ProblemCode.unsupported_format for problem in self.problems)
 
 
-def check_file(path: Path, variables: Sequence[VariableCommon], depth_variable: VariableCommon | None = None) -> FileCheck:
+def check_file(path: Path, variables: Sequence[VariableCommon], depth_variable: VariableCommon | None = None, *, profile: bool = False) -> FileCheck:
   """
-  Checks the file at `path` against the dataset's variables. With a `depth_variable` (a `timeSeriesProfile`'s), its values are
-  recorded in `depths`, as the dataset's depth axis is the union of the depths of its files.
+  Checks the file at `path` against the dataset's variables. With a `depth_variable`, the range of its values is recorded in
+  `depth_min` and `depth_max`. For a `timeSeriesProfile` (not `profile`), its values are also recorded in `depths`, as the
+  dataset's depth axis is the union of the depths of its files, and must not repeat.
+  For a `profile` (one cast per file), the depth variable is the cast's depth coordinate, whose values may repeat.
   """
   check = FileCheck()
 
@@ -120,8 +125,12 @@ def check_file(path: Path, variables: Sequence[VariableCommon], depth_variable: 
       _check_unnecessary_dimensions(path.name, variable, var, allowed, check)
 
       if variable is depth_variable and var.ndim == 1:
-        check.depths = tuple(float(value) for value in decode_depths(var, variable))
-        _check_unique_depths(path.name, variable, check.depths, check)
+        depths = decode_depths(var, variable)
+        if np.isfinite(depths).any():
+          check.depth_min, check.depth_max = float(np.nanmin(depths)), float(np.nanmax(depths))
+        if not profile:
+          check.depths = tuple(float(value) for value in depths)
+          _check_unique_depths(path.name, variable, check.depths, check)
       if variable.role == VariableRole.time:
         _check_time(path.name, variable, var, check)
       elif variable.unit is not None:

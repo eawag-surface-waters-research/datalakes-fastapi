@@ -22,5 +22,7 @@ class File(FileBase, table=True):
   time_start: datetime | None = Field(default=None, sa_type=TIMESTAMPTZ)
   time_end: datetime | None = Field(default=None, sa_type=TIMESTAMPTZ)
   depths: list[float] | None = Field(default=None, sa_type=ARRAY(sa.Float))
+  depth_min: float | None = Field(default=None, sa_type=sa.Float)
+  depth_max: float | None = Field(default=None, sa_type=sa.Float)
   status: FileStatus = Field(default=FileStatus.new, sa_type=enum_type(FileStatus, "file_status"), sa_column_kwargs={"server_default": "new"})
   error: str | None = Field(default=None, sa_type=sa.Text)

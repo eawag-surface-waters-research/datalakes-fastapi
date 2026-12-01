@@ -6,8 +6,8 @@ import pytest
 import xarray as xr
 
 from app.enums import FeatureType, VariableRole
-from app.file_reading import DataError, decode_depths, read_file
-from app.schemas.variables import VariableCommon
+from app.file_reading import SAMPLE_DIM, DataError, cast_depth_variable, decode_depths, read_cast, read_file
+from app.schemas.variables import VariableBase, VariableCommon
 
 UNIX_UNITS = "seconds since 1970-01-01 00:00:00"
 NEW_YEAR_2024 = 1_704_067_200  # 2024-01-01 00:00:00 UTC
@@ -198,3 +198,126 @@ def test_profile_datasets_cant_be_written_yet(tmp_path):
   path = netcdf(tmp_path / "a.nc", [NEW_YEAR_2024], [1.0])
   with pytest.raises(DataError, match="profile datasets can't be written yet"):
     read_file(path, VARIABLES, FeatureType.profile)
+
+
+# a profile: one cast per file, every variable on one sample dimension, as in datasets 674 and 667
+DEPTH_PARAMETER = 2
+PRESSURE_PARAMETER = 18
+CAST_TIME = VariableBase(name="time", source_name="time", role=VariableRole.time, dimensions=["time"], parameter_id=1)
+CAST_DEPTH = VariableBase(
+  name="depth", source_name="depth", role=VariableRole.coordinate, dimensions=["time"], unit="m", parameter_id=DEPTH_PARAMETER
+)
+CAST_PRESSURE = VariableBase(
+  name="pressure", source_name="Press", role=VariableRole.coordinate, dimensions=["time"], unit="dbar", parameter_id=PRESSURE_PARAMETER
+)
+CAST_TEMPERATURE = VariableBase(name="temperature", source_name="Temp", role=VariableRole.data, dimensions=["time"], unit="degC", parameter_id=5)
+CAST_VARIABLES = [CAST_TIME, CAST_DEPTH, CAST_PRESSURE, CAST_TEMPERATURE]
+
+
+def cast_netcdf(path: Path, times, depths, temps, attrs: dict | None = None, **extra) -> Path:
+  depths = np.asarray(depths, dtype="float64")
+  ds = xr.Dataset(
+    {
+      "Temp": ("time", np.asarray(temps, dtype="float64"), {"units": "degC"}),
+      "depth": ("time", depths, {"units": "m"}),
+      "Press": ("time", depths * 1.01, {"units": "dbar"}),
+      **extra,
+    },
+    coords={"time": ("time", np.asarray(times, dtype="float64"), {"units": UNIX_UNITS})},
+    attrs=attrs or {},
+  )
+  ds.to_netcdf(path=path, engine="netcdf4", format="NETCDF4")
+  return path
+
+
+def test_cast_keeps_its_samples_in_the_files_order(tmp_path):
+  # a soak at the surface without depth, down to 1.5 m and up again; one sample without a time
+  times = [NEW_YEAR_2024 + 10, NEW_YEAR_2024 + 11, np.nan, NEW_YEAR_2024 + 13, NEW_YEAR_2024 + 14]
+  path = cast_netcdf(tmp_path / "a.nc", times, [np.nan, 0.5, 1.5, 1.0, 0.5], [8.0, 7.9, 6.0, 6.5, 7.8])
+
+  cast = read_cast(path, CAST_VARIABLES)
+  assert cast.time == np.datetime64("2024-01-01T00:00:10", "ns")
+  assert list(cast.samples.data_vars) == ["time", "depth", "pressure", "temperature"]
+  assert all(var.dims == (SAMPLE_DIM,) for var in cast.samples.data_vars.values())
+  assert np.array_equal(cast.samples["depth"].values, [np.nan, 0.5, 1.5, 1.0, 0.5], equal_nan=True)
+  assert np.allclose(cast.samples["pressure"].values, [np.nan, 0.505, 1.515, 1.01, 0.505], equal_nan=True)
+  assert cast.samples["temperature"].values.tolist() == [8.0, 7.9, 6.0, 6.5, 7.8]
+  assert np.isnat(cast.samples["time"].values[2])
+  assert cast.samples["time"].values[4] == np.datetime64("2024-01-01T00:00:14", "ns")
+  assert cast.samples["temperature"].attrs == {"units": "degC"}
+
+
+def test_cast_time_is_its_earliest_sample_time(tmp_path):
+  path = cast_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024 + 5, NEW_YEAR_2024, NEW_YEAR_2024 + 9], [0.5, 1.0, 1.5], [1.0, 2.0, 3.0])
+  assert read_cast(path, CAST_VARIABLES).time == np.datetime64("2024-01-01T00:00:00", "ns")
+
+
+def test_cast_without_a_valid_time_fails(tmp_path):
+  path = cast_netcdf(tmp_path / "a.nc", [np.nan, np.nan], [0.5, 1.0], [1.0, 2.0])
+  with pytest.raises(DataError, match="has no valid time"):
+    read_cast(path, CAST_VARIABLES)
+
+
+def test_cast_applies_decoding(tmp_path):
+  path = cast_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024, NEW_YEAR_2024 + 1], [-9999.0, 1.0], [-9999.0, 2.0])
+  decoded = {"decoding": {"missing_values": [-9999]}}
+  variables = [CAST_TIME, CAST_DEPTH.model_copy(update=decoded), CAST_PRESSURE, CAST_TEMPERATURE.model_copy(update=decoded)]
+
+  samples = read_cast(path, variables).samples
+  assert np.array_equal(samples["depth"].values, [np.nan, 1.0], equal_nan=True)
+  assert np.array_equal(samples["temperature"].values, [np.nan, 2.0], equal_nan=True)
+
+
+def test_cast_location_from_global_attributes(tmp_path):
+  path = cast_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024], [0.5], [1.0], attrs={"latitude": 46.49, "longitude": 6.67})
+  cast = read_cast(path, CAST_VARIABLES)
+  assert (cast.latitude, cast.longitude) == (46.49, 6.67)
+
+
+def test_cast_location_from_scalar_variables(tmp_path):
+  lat, lon = ((), 46.5, {"units": "degrees_north"}), ((), 6.6, {"units": "degrees_east"})
+  path = cast_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024], [0.5], [1.0], attrs={"latitude": 1.0, "longitude": 1.0}, lat=lat, lon=lon)
+  cast = read_cast(path, CAST_VARIABLES)
+  assert (cast.latitude, cast.longitude) == (46.5, 6.6)
+
+
+def test_cast_without_a_full_location_has_none(tmp_path):
+  path = cast_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024], [0.5], [1.0], attrs={"latitude": 46.49})
+  cast = read_cast(path, CAST_VARIABLES)
+  assert (cast.latitude, cast.longitude) == (None, None)
+
+
+def test_cast_variable_on_another_dimension_fails(tmp_path):
+  path = cast_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024, NEW_YEAR_2024 + 1], [0.5, 1.0], [1.0, 2.0], spectrum=("band", [1.0, 2.0, 3.0]))
+  spectrum = VariableBase(name="spectrum", source_name="spectrum", role=VariableRole.data, dimensions=["time"])
+  with pytest.raises(DataError, match=r"variable 'spectrum' has dimensions \(band\), a profile needs \(time\)"):
+    read_cast(path, [*CAST_VARIABLES, spectrum])
+
+
+def test_cast_depth_variable_is_the_coordinate_with_the_depth_parameter():
+  assert cast_depth_variable(CAST_VARIABLES, DEPTH_PARAMETER) is CAST_DEPTH
+
+
+@pytest.mark.parametrize(
+  ("variables", "message"),
+  [
+    ([CAST_TIME, CAST_PRESSURE, CAST_TEMPERATURE], "exactly one coordinate variable with the parameter depth, the dataset has 0"),
+    (
+      [*CAST_VARIABLES, CAST_DEPTH.model_copy(update={"name": "depth2", "source_name": "depth2"})],
+      "exactly one coordinate variable with the parameter depth, the dataset has 2: depth, depth2",
+    ),
+    (
+      [*CAST_VARIABLES, CAST_TEMPERATURE.model_copy(update={"name": "grid", "dimensions": ["time", "depth"]})],
+      r"every variable is on the time variable's dimension \(time\), these aren't: grid",
+    ),
+    ([CAST_TIME.model_copy(update={"dimensions": ["time", "depth"]}), CAST_DEPTH], r"time variable 'time' has dimensions \(time, depth\)"),
+  ],
+)
+def test_variables_that_dont_fit_a_profile(variables, message):
+  with pytest.raises(DataError, match=message):
+    cast_depth_variable(variables, DEPTH_PARAMETER)
+
+
+def test_depth_coordinate_needs_the_depth_parameter_to_exist():
+  with pytest.raises(DataError, match="the dataset has 0"):
+    cast_depth_variable(CAST_VARIABLES, None)

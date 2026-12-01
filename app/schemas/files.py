@@ -30,6 +30,12 @@ class FileRead(SQLModel):
     description="For a `timeSeriesProfile`, the values of the file's depth variable. `null` until the file is checked and for datasets without depth.",
     schema_extra={"examples": [[0.5, 1.0, 2.5, 5.0]]},
   )
+  depth_min: float | None = Field(
+    description="Shallowest valid value of the file's depth variable, for a `timeSeriesProfile` or a `profile` (the cast's). "
+    "`null` until the file is checked, for datasets without depth, and for a file without a valid depth.",
+    schema_extra={"examples": [0.5]},
+  )
+  depth_max: float | None = Field(description="Deepest valid value of the file's depth variable, like `depth_min`.", schema_extra={"examples": [5.0]})
   status: FileStatus = Field(
     description="- `new`: copied from the source (new or changed there), not processed yet.\n"
     "- `ok`: processed into the dataset's data.\n"

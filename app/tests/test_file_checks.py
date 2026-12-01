@@ -222,3 +222,55 @@ def test_repeated_depths(tmp_path):
 def test_repeated_missing_depths_are_fine(tmp_path):
   ds = dataset().assign_coords(depth=("depth", [np.nan, np.nan], {"units": "m"}))
   assert check_file(write(tmp_path, ds), VARIABLES, VARIABLES[1]).ok
+
+
+def cast(depths, times=None) -> xr.Dataset:
+  """One CTD cast: every variable on one sample dimension, as in datasets 674 and 667."""
+  n = len(depths)
+  times = np.arange(n, dtype="float64") + 1_700_000_000 if times is None else np.asarray(times, dtype="float64")
+  return xr.Dataset(
+    {
+      "temp": ("time", np.linspace(12.0, 6.0, n), {"units": "degC"}),
+      "depth": ("time", np.asarray(depths, dtype="float64"), {"units": "m"}),
+      "Press": ("time", np.asarray(depths, dtype="float64") * 1.01, {"units": "dbar"}),
+    },
+    coords={"time": ("time", times, {"units": UNIX_UNITS})},
+  )
+
+
+CAST_VARIABLES = [
+  variable("time", role=VariableRole.time),
+  variable("depth", role=VariableRole.coordinate, unit="m"),
+  variable("Press", role=VariableRole.coordinate, unit="dbar"),
+  variable("temperature", unit="degC", source_name="temp"),
+]
+
+
+def test_cast_may_repeat_depths_and_records_its_depth_range(tmp_path):
+  # down and up again, with a sample before the sensor was in the water
+  path = write(tmp_path, cast([np.nan, 0.5, 1.0, 1.5, 1.0, 0.5]))
+  check = check_file(path, CAST_VARIABLES, CAST_VARIABLES[1], profile=True)
+  assert check.ok, check.problems
+  assert (check.depth_min, check.depth_max) == (0.5, 1.5)
+  assert check.depths is None
+  assert check.time_start == datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC)
+  assert check.time_end == datetime(2023, 11, 14, 22, 13, 25, tzinfo=UTC)
+
+
+def test_cast_without_a_valid_depth_has_no_depth_range(tmp_path):
+  check = check_file(write(tmp_path, cast([np.nan, np.nan])), CAST_VARIABLES, CAST_VARIABLES[1], profile=True)
+  assert check.ok
+  assert (check.depth_min, check.depth_max) == (None, None)
+
+
+def test_time_series_profile_records_its_depth_range(tmp_path):
+  check = check_file(write(tmp_path, dataset()), VARIABLES, VARIABLES[1])
+  assert check.depths == (0.5, 1.0)
+  assert (check.depth_min, check.depth_max) == (0.5, 1.0)
+
+
+def test_cast_on_the_wrong_dimension_fails(tmp_path):
+  ds = cast([0.5, 1.0]).rename_dims({"time": "obs"})
+  check = check_file(write(tmp_path, ds), CAST_VARIABLES, CAST_VARIABLES[1], profile=True)
+  assert set(codes(check)) == {ProblemCode.wrong_dimensions}
+  assert len(check.problems) == 4

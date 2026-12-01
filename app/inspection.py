@@ -422,6 +422,15 @@ def _feature_type(ds: xr.Dataset, variables: list[InspectedVariable], axes: dict
   return None, "no data variable on a time or vertical dimension"
 
 
+def file_location(ds: xr.Dataset) -> Location | None:
+  """The file's latitude and longitude: from scalar variables, or else from global attributes. `None` unless both are found."""
+  scalars = []
+  for key, var in ds.variables.items():
+    if var.ndim == 0 and (axis := _axis(str(key), var)) in ("latitude", "longitude"):
+      scalars.append(ScalarVariable(source_name=str(key), value=_plain(var.values), unit=_text(var.attrs.get("units")), axis=axis))
+  return _location(ds.attrs, scalars, [])
+
+
 def _location(attrs: dict[str, Any], scalars: list[ScalarVariable], warnings: list[str]) -> Location | None:
   """Latitude and longitude from scalar variables, or else from global attributes. `None` unless both are found."""
   lowered = {str(key).lower(): value for key, value in attrs.items()}

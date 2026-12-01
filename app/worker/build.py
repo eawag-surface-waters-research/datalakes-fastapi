@@ -298,7 +298,13 @@ async def _record(context: JobContext, dataset_id: int, checked: Checked) -> Non
       else:
         # stays `new` until its data is written. Clears the error of a file that failed before
         values = {"status": FileStatus.new, "error": None}
-      values |= {"time_start": check.time_start, "time_end": check.time_end, "depths": _file_depths(check)}
+      values |= {
+        "time_start": check.time_start,
+        "time_end": check.time_end,
+        "depths": _file_depths(check),
+        "depth_min": check.depth_min,
+        "depth_max": check.depth_max,
+      }
       await session.exec(update(File).where(col(File.dataset_id) == dataset_id, col(File.path) == path).values(**values))
     await session.commit()
 

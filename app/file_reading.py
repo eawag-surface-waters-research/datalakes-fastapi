@@ -1,11 +1,13 @@
 """
-Reads an archived file of a `timeSeries` or `timeSeriesProfile` dataset into the shape its store keeps:
-the dataset's variables, renamed to their names in the dataset, on a time dimension named after the dataset's time variable,
-and for a `timeSeriesProfile` a depth dimension named after its depth variable.
+Reads an archived file into the shape its dataset's store keeps:
+- `timeSeries` and `timeSeriesProfile: the dataset's variables, renamed to their names in the dataset, on a time
+  dimension named after the dataset's time variable, and for a `timeSeriesProfile` a depth dimension named after its depth variable.
+- `profile`: one cast, with every variable on one sample dimension ("obs") in the file's order.
 Missing values are NaN: `_FillValue`, `missing_value` and the variable's `decoding` are applied.
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -15,10 +17,22 @@ from xarray.coding.times import decode_cf_datetime
 from xarray.conventions import decode_cf_variable
 
 from app.enums import FeatureType, VariableRole
-from app.inspection import utc_datetime
-from app.schemas.variables import VariableCommon
+from app.inspection import file_location, utc_datetime
+from app.schemas.variables import VariableBase, VariableCommon
 
 SUPPORTED_FEATURE_TYPES = [FeatureType.time_series, FeatureType.time_series_profile]
+DEPTH_CF_NAME = "depth"  # the `cf_name` of the parameter that marks a profile's depth coordinate
+SAMPLE_DIM = "obs"  # the dimension of a cast's samples (https://cfconventions.org/Data/cf-conventions/cf-conventions-1.13/cf-conventions.html#_contiguous_ragged_array_representation_of_profiles)
+
+
+@dataclass
+class Cast:
+  """One cast of a `profile` dataset"""
+
+  time: np.datetime64  # the cast's time: its earliest sample time, datetime64[ns] in UTC
+  latitude: float | None  # from a scalar variable or a global attribute. `None` if either is missing or invalid
+  longitude: float | None
+  samples: xr.Dataset  # the time variable, every coordinate and every data and flag variable
 
 
 class DataError(Exception):
@@ -113,6 +127,64 @@ def depth_variable(variables: Sequence[VariableCommon], feature_type: FeatureTyp
       f"a timeSeriesProfile needs exactly one coordinate variable on its depth dimension, e.g. depth(depth), the dataset has {len(depths)}{found}"
     )
   return depths[0]
+
+
+def cast_depth_variable(variables: Sequence[VariableBase], depth_parameter_id: int | None) -> VariableBase:
+  """
+  Checks that the variables fit a `profile` and returns its depth coordinate.
+  Every variable must have the time variable's one dimension, the cast's samples.
+  Other coordinates, such as pressure, are allowed.
+  """
+  time = time_variable(variables)
+  if len(time.dimensions) != 1:
+    raise DataError(f"the time variable '{time.name}' has dimensions ({', '.join(time.dimensions)}), a profile needs one: the cast's samples")
+
+  if others := [variable.name for variable in variables if variable.dimensions != time.dimensions]:
+    raise DataError(f"in a profile every variable is on the time variable's dimension ({time.dimensions[0]}), these aren't: {', '.join(others)}")
+
+  coordinates = [variable for variable in variables if variable.role == VariableRole.coordinate]
+  depths = [variable for variable in coordinates if depth_parameter_id is not None and variable.parameter_id == depth_parameter_id]
+  if len(depths) != 1:
+    found = f": {', '.join(variable.name for variable in depths)}" if depths else ""
+    raise DataError(f"a profile needs exactly one coordinate variable with the parameter depth, the dataset has {len(depths)}{found}")
+
+  return depths[0]
+
+
+def read_cast(path: Path, variables: Sequence[VariableCommon]) -> Cast:
+  """
+  Reads a file of a `profile` dataset as one cast: every variable on "obs", renamed to its name in the dataset.
+  The cast's time is its earliest sample time.
+  """
+  time_var = time_variable(variables)
+
+  with xr.open_dataset(path, decode_times=False, decode_timedelta=False, mask_and_scale=True) as ds:
+    time = ds.variables[time_var.source_name]
+    if time.ndim != 1:
+      raise DataError(f"{path.name}: time variable '{time_var.source_name}' has dimensions ({_dims(time)}), a profile needs one")
+    sample_dim = time.dims[0]
+
+    data: dict[str, tuple[str, np.ndarray, dict[str, str]]] = {}  # variable name -> (dimension, values, attrs)
+    for variable in variables:
+      if variable is time_var:
+        continue
+      var = ds.variables[variable.source_name]
+      if var.dims != (sample_dim,):
+        raise DataError(f"{path.name}: variable '{variable.source_name}' has dimensions ({_dims(var)}), a profile needs ({sample_dim})")
+      # the store always has one sample dimension "obs"
+      data[variable.name] = (SAMPLE_DIM, _apply_decoding(np.asarray(var.values), variable.decoding), _attrs(variable))
+
+    times = _decode_times(time)
+    if np.isnat(times).all():
+      raise DataError(f"{path.name}: time variable '{time_var.source_name}' has no valid time")
+    location = file_location(ds)
+
+  return Cast(
+    time=times[~np.isnat(times)].min(),
+    latitude=location.latitude if location else None,
+    longitude=location.longitude if location else None,
+    samples=xr.Dataset({time_var.name: (SAMPLE_DIM, times, _attrs(time_var, unit=False)), **data}),
+  )
 
 
 def decode_depths(var: xr.Variable, variable: VariableCommon) -> np.ndarray:
