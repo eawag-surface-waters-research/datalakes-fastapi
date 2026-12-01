@@ -48,3 +48,12 @@ async def test_list_files_of_draft_and_link_datasets(client, session):
   response = await client.get(f"/datasets/{link.id}/files")
   assert response.status_code == 200
   assert response.json() == []
+
+
+async def test_files_have_their_depths(client, session):
+  dataset = await add_dataset(session)
+  await add_file(session, dataset.id, "chain.nc", depths=[0.5, 1.0, 2.5])
+  await add_file(session, dataset.id, "new.nc")
+  response = await client.get(f"/datasets/{dataset.id}/files")
+  assert response.status_code == 200
+  assert {file["path"]: file["depths"] for file in response.json()} == {"chain.nc": [0.5, 1.0, 2.5], "new.nc": None}

@@ -1,6 +1,7 @@
 from datetime import datetime
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlmodel import Field
 
 from app.enums import FileStatus
@@ -20,5 +21,6 @@ class File(FileBase, table=True):
   dataset_id: int = Field(foreign_key="datasets.id", ondelete="CASCADE")
   time_start: datetime | None = Field(default=None, sa_type=TIMESTAMPTZ)
   time_end: datetime | None = Field(default=None, sa_type=TIMESTAMPTZ)
+  depths: list[float] | None = Field(default=None, sa_type=ARRAY(sa.Float))
   status: FileStatus = Field(default=FileStatus.new, sa_type=enum_type(FileStatus, "file_status"), sa_column_kwargs={"server_default": "new"})
   error: str | None = Field(default=None, sa_type=sa.Text)

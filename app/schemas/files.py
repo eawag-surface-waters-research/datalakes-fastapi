@@ -26,6 +26,10 @@ class FileRead(SQLModel):
   modified_at: datetime = Field(description="When the file last changed in the source.")
   time_start: datetime | None = Field(description="Time of the file's first value. `null` until the file is processed.")
   time_end: datetime | None = Field(description="Time of the file's last value. `null` until the file is processed.")
+  depths: list[float] | None = Field(
+    description="For a `timeSeriesProfile`, the values of the file's depth variable. `null` until the file is checked and for datasets without depth.",
+    schema_extra={"examples": [[0.5, 1.0, 2.5, 5.0]]},
+  )
   status: FileStatus = Field(
     description="- `new`: copied from the source (new or changed there), not processed yet.\n"
     "- `ok`: processed into the dataset's data.\n"

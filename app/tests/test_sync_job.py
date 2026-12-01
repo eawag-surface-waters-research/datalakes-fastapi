@@ -575,6 +575,24 @@ async def test_files_with_other_depths_share_one_depth_axis(worker_engine, make_
   assert (dataset.depth_min, dataset.depth_max) == (0.25, 3.0)
 
 
+async def test_each_files_depths_are_in_the_index(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", chain_netcdf(tmp_path, START, [1.0, 0.25, np.nan]))  # unsorted, with a missing depth
+  bucket.put("b.nc", chain_netcdf(tmp_path, START + 86_400, SECOND))
+  dataset_id = await add_chain(worker_engine, bucket)
+
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  assert {path: file.depths for path, file in (await index(worker_engine, dataset_id)).items()} == {"a.nc": [0.25, 1.0], "b.nc": SECOND}
+
+
+async def test_time_series_files_have_no_depths(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", netcdf(tmp_path))
+  dataset_id = await add_dataset(worker_engine, bucket)
+  await add_variables(worker_engine, dataset_id)
+  assert (await sync(worker_engine, make_worker, dataset_id)).status == JobStatus.succeeded
+  assert (await index(worker_engine, dataset_id))["a.nc"].depths is None
+
+
 async def test_new_depths_write_all_the_data_again(worker_engine, make_worker, bucket, filesystem, tmp_path):
   bucket.put("a.nc", chain_netcdf(tmp_path, START, FIRST))
   dataset_id = await add_chain(worker_engine, bucket)

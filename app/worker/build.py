@@ -288,7 +288,7 @@ async def _log(context: JobContext, checked: Checked) -> None:
 
 
 async def _record(context: JobContext, dataset_id: int, checked: Checked) -> None:
-  """Updates the checked files in the index, in one transaction."""
+  """Updates the checked files in the index, in one transaction"""
   async with context.session() as session:
     for path, check in checked.checks.items():
       if path in checked.ignored:
@@ -298,6 +298,13 @@ async def _record(context: JobContext, dataset_id: int, checked: Checked) -> Non
       else:
         # stays `new` until its data is written. Clears the error of a file that failed before
         values = {"status": FileStatus.new, "error": None}
-      values |= {"time_start": check.time_start, "time_end": check.time_end}
+      values |= {"time_start": check.time_start, "time_end": check.time_end, "depths": _file_depths(check)}
       await session.exec(update(File).where(col(File.dataset_id) == dataset_id, col(File.path) == path).values(**values))
     await session.commit()
+
+
+def _file_depths(check: FileCheck) -> list[float] | None:
+  if check.depths is None:
+    return None
+  values = np.asarray(check.depths, dtype="float64")
+  return np.unique(values[np.isfinite(values)]).tolist()

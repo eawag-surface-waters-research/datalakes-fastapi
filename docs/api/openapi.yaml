@@ -2524,6 +2524,7 @@ paths:
                   modified_at: "2024-10-01T00:12:41Z"
                   time_start: "2024-09-01T00:00:00Z"
                   time_end: "2024-09-30T23:50:00Z"
+                  depths: [0.5, 1.0, 2.5, 5.0]
                   status: ok
                   error: null
                 - id: 20412
@@ -2533,6 +2534,7 @@ paths:
                   modified_at: "2024-10-30T00:00:01Z"
                   time_start: null
                   time_end: null
+                  depths: null
                   status: failed
                   error: "variable 'temp' (source of 'temperature') is missing. Add it to the file, or change the variable's source_name."
         "400":
@@ -4043,7 +4045,7 @@ components:
     File:
       type: object
       description: A file in the dataset's archive, copied from its source. The archive mirrors the source, so a file that is removed from the source is removed from the archive and this index at the next sync.
-      required: [id, dataset_id, path, size, modified_at, time_start, time_end, status, error]
+      required: [id, dataset_id, path, size, modified_at, time_start, time_end, depths, status, error]
       properties:
         id:
           type: integer
@@ -4068,6 +4070,12 @@ components:
           type: [string, "null"]
           format: date-time
           description: Time of the file's last value. `null` until the file is processed.
+        depths:
+          type: [array, "null"]
+          items:
+            type: number
+          description: For a `timeSeriesProfile`, the values of the file's depth variable, sorted, without missing ones. The data endpoint splits the data into blocks of constant depths with them. `null` until the file is checked, and for datasets without depth.
+          examples: [[0.5, 1.0, 2.5, 5.0]]
         status:
           $ref: "#/components/schemas/FileStatus"
         error:
