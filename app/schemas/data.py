@@ -42,12 +42,28 @@ class DataVariable(SQLModel):
   values: list[Any] = Field(description="Values nested by dimension. Missing values are `null`.")
 
 
+class DataBlock(SQLModel):
+  """The values of a period in which the depths didn't change, with only the depths of that period."""
+
+  coordinates: dict[str, DataCoordinate]
+  variables: dict[str, DataVariable]
+
+
 class DataResponse(SQLModel):
-  """A dataset's values, described by themselves. Coordinates and variables are keyed by name."""
+  """
+  A dataset's values, described by themselves. Coordinates and variables are keyed by name.
+  A `timeSeries` has `coordinates` and `variables`. A `timeSeriesProfile` has `blocks` instead, one per period of constant depths.
+  """
 
   dataset_id: int
   version: int = Field(description="The dataset's version. Also sent as the `ETag` header.")
   feature_type: FeatureType
   query: DataQuery
-  coordinates: dict[str, DataCoordinate]
-  variables: dict[str, DataVariable]
+  coordinates: dict[str, DataCoordinate] | None = Field(default=None, description="`timeSeries` only.")
+  variables: dict[str, DataVariable] | None = Field(default=None, description="`timeSeries` only.")
+  blocks: list[DataBlock] | None = Field(
+    default=None,
+    description="`timeSeriesProfile` only: one block per period of constant depths that the time range touches, in time order. "
+    "Each block has the time steps of its period and only the depths of its period within `depth_min` and `depth_max`. "
+    "Empty if the time range has no data.",
+  )

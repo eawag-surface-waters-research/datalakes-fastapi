@@ -2560,7 +2560,7 @@ paths:
         **The shape depends on the feature type:**
 
         - `timeSeries`: variables have the dimension `time`.
-        - `timeSeriesProfile`: variables have the dimensions `time` and `depth`. `depth` holds every depth the dataset has had within `depth_min` and `depth_max`. If the depths changed over time (a thermistor chain with more sensors, say), a value is `null` where that depth had no sensor at that time.
+        - `timeSeriesProfile`: variables have the dimensions `time` and `depth`. The depths can change over time (a thermistor chain with more sensors, say), so instead of `coordinates` and `variables`, the response has `blocks`: one per period of constant depths that the time range touches, in time order. Each block has `coordinates` and `variables` like a `timeSeries` response, with the time steps of its period and only its depths within `depth_min` and `depth_max`. Periods next to each other with the same depths in that range are one block. Where files with other depths overlap in time, the one that starts later decides the depths.
         - `profile`: every cast in the time range. Casts have their own depths, so variables have the dimensions `profile` and `level`. `depth` is a coordinate on both, and shorter casts are padded with `null`. List the casts with `GET /datasets/{dataset_id}/profiles`.
 
         **One cast:** for a profile dataset, `nearest`, `before` or `after` returns a single cast instead of a time range: the cast closest to a date, or the one just before or after a given time. These parameters can't be combined with each other or with `start` and `end` (400).
@@ -5106,7 +5106,8 @@ components:
       type: object
       description: |
         A dataset's values, described by themselves. Coordinates and variables are keyed by name.
-      required: [dataset_id, version, feature_type, query, coordinates, variables]
+        A `timeSeries` or `profile` has `coordinates` and `variables`. A `timeSeriesProfile` has `blocks` instead, one per period of constant depths.
+      required: [dataset_id, version, feature_type, query]
       properties:
         dataset_id:
           type: integer
@@ -5119,6 +5120,27 @@ components:
           $ref: "#/components/schemas/FeatureTypeName"
         query:
           $ref: "#/components/schemas/DataQuery"
+        coordinates:
+          type: object
+          description: "`timeSeries` and `profile` only."
+          additionalProperties:
+            $ref: "#/components/schemas/DataCoordinate"
+        variables:
+          type: object
+          description: "`timeSeries` and `profile` only."
+          additionalProperties:
+            $ref: "#/components/schemas/DataVariable"
+        blocks:
+          type: array
+          description: "`timeSeriesProfile` only: one block per period of constant depths that the time range touches, in time order. Each block has the time steps of its period and only the depths of its period within `depth_min` and `depth_max`. Periods next to each other with the same depths there are one block. Empty if the time range has no data."
+          items:
+            $ref: "#/components/schemas/DataBlock"
+
+    DataBlock:
+      type: object
+      description: The values of a period in which the depths didn't change, with only the depths of that period.
+      required: [coordinates, variables]
+      properties:
         coordinates:
           type: object
           additionalProperties:
@@ -6400,7 +6422,7 @@ components:
             values: [2.9, null, 3.4]
 
     TimeSeriesProfileData:
-      summary: A thermistor chain (timeSeriesProfile), 0–1.5 m
+      summary: A thermistor chain (timeSeriesProfile), 0–1.5 m, with a sensor added at 1.0 m at 00:20
       value:
         dataset_id: 123
         version: 14
@@ -6408,25 +6430,41 @@ components:
         query:
           variables: [temperature]
           start: "2024-03-01T00:00:00Z"
-          end: "2024-03-01T00:10:00Z"
+          end: "2024-03-01T00:20:00Z"
           depth_min: 0
           depth_max: 1.5
           mask: false
-        coordinates:
-          time:
-            unit: UTC
-            dimensions: [time]
-            values: ["2024-03-01T00:00:00.000Z", "2024-03-01T00:10:00.000Z"]
-          depth:
-            unit: m
-            dimensions: [depth]
-            values: [0.5, 1.0, 1.5]
-        variables:
-          temperature:
-            parameter: Water temperature
-            unit: degC
-            dimensions: [time, depth]
-            values: [[6.1, 6.0, 5.9], [6.1, 6.0, null]]
+        blocks:
+          - coordinates:
+              time:
+                unit: UTC
+                dimensions: [time]
+                values: ["2024-03-01T00:00:00.000Z", "2024-03-01T00:10:00.000Z"]
+              depth:
+                unit: m
+                dimensions: [depth]
+                values: [0.5, 1.5]
+            variables:
+              temperature:
+                parameter: Water temperature
+                unit: degC
+                dimensions: [time, depth]
+                values: [[6.1, 5.9], [6.1, null]]
+          - coordinates:
+              time:
+                unit: UTC
+                dimensions: [time]
+                values: ["2024-03-01T00:20:00.000Z"]
+              depth:
+                unit: m
+                dimensions: [depth]
+                values: [0.5, 1.0, 1.5]
+            variables:
+              temperature:
+                parameter: Water temperature
+                unit: degC
+                dimensions: [time, depth]
+                values: [[6.2, 6.0, 5.9]]
 
     ProfileData:
       summary: CTD casts (profile), padded with null

@@ -16,7 +16,7 @@ All numbers are little-endian.
 
 ## Header
 
-The header is the JSON response, with each `values` replaced by where its array is:
+The header is the JSON response, with each `values` replaced by where its array is. For a `timeSeriesProfile`, that's inside each block:
 
 ```json
 {
@@ -24,16 +24,22 @@ The header is the JSON response, with each `values` replaced by where its array 
   "version": 5,
   "feature_type": "timeSeriesProfile",
   "query": {"variables": ["temp"], "start": "2024-01-01T00:00:00Z", "end": "2024-12-31T23:59:59.999999Z", "depth_min": null, "depth_max": null, "mask": false},
-  "coordinates": {
-    "time": {"unit": "milliseconds since 1970-01-01T00:00:00Z", "dimensions": ["time"], "values": {"dtype": "float64", "shape": [51240], "offset": 0}},
-    "depth": {"unit": "m", "dimensions": ["depth"], "values": {"dtype": "float64", "shape": [48], "offset": 409920}}
-  },
-  "variables": {
-    "temp": {"parameter": "Water temperature", "unit": "degC", "dimensions": ["time", "depth"], "flag_for": null,
-             "values": {"dtype": "float32", "shape": [51240, 48], "offset": 410304}}
-  }
+  "blocks": [
+    {
+      "coordinates": {
+        "time": {"unit": "milliseconds since 1970-01-01T00:00:00Z", "dimensions": ["time"], "values": {"dtype": "float64", "shape": [51240], "offset": 0}},
+        "depth": {"unit": "m", "dimensions": ["depth"], "values": {"dtype": "float64", "shape": [48], "offset": 409920}}
+      },
+      "variables": {
+        "temp": {"parameter": "Water temperature", "unit": "degC", "dimensions": ["time", "depth"], "flag_for": null,
+                 "values": {"dtype": "float32", "shape": [51240, 48], "offset": 410304}}
+      }
+    }
+  ]
 }
 ```
+
+A `timeSeries` has `coordinates` and `variables` at the top instead of `blocks`.
 
 - `offset` is counted from the end of the header (byte `4 + n`).
 - `shape` follows `dimensions`. A 2-D array is stored row by row: the value at time `i` and depth `j` is at index `i * shape[1] + j`.
@@ -58,8 +64,11 @@ const array = ({ values: { dtype, shape, offset } }) => {
   const Type = dtype === "float64" ? Float64Array : Float32Array;
   return new Type(buffer, 4 + length + offset, shape.reduce((a, b) => a * b, 1));
 };
-const time = array(header.coordinates.time);  // Float64Array of milliseconds
-const temp = array(header.variables.temp);    // Float32Array, row by row
+for (const block of header.blocks) {               // a timeSeries has no blocks: use the header itself
+  const time = array(block.coordinates.time);       // Float64Array of milliseconds
+  const depth = array(block.coordinates.depth);     // Float64Array, the depths of this block
+  const temp = array(block.variables.temp);         // Float32Array, row by row
+}
 ```
 
 The typed arrays are views on the response's buffer, so nothing is copied.

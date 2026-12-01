@@ -10,10 +10,10 @@ import pytest
 import xarray as xr
 
 from app.datastore import SourceFile, write
-from app.enums import DatasetKind, DatasetStatus, FeatureType, VariableRole
+from app.enums import DatasetKind, DatasetStatus, FeatureType, FileStatus, VariableRole
 from app.file_reading import read_file
 from app.inspection import utc_datetime
-from app.models import Dataset, Parameter, Variable
+from app.models import Dataset, File, Parameter, Variable
 from app.repos import BRANCH, open_or_create_repo
 
 UNIX_UNITS = "seconds since 1970-01-01 00:00:00"
@@ -71,11 +71,28 @@ async def add_variable(
 async def build(
   session, dataset: Dataset, variables: list[Variable], paths: list[Path], feature_type=FeatureType.time_series, depths: list[float] | None = None
 ) -> None:
-  """Writes the files to the dataset's repository and points the dataset at the snapshot, like a sync does."""
+  """
+  Writes the files to the dataset's repository, points the dataset at the snapshot and adds the files to the index as `ok`, with
+  their time range and depths, like a sync does.
+  """
   files = []
   for path in paths:
-    times = read_file(path, variables, feature_type)["time"].values
+    ds = read_file(path, variables, feature_type)
+    times = ds["time"].values
     files.append(SourceFile(path=path, time_start=utc_datetime(times.min()), time_end=utc_datetime(times.max())))
+    file_depths = ds["depth"].values.tolist() if "depth" in ds else None
+    session.add(
+      File(
+        dataset_id=dataset.id,
+        path=path.name,
+        size=path.stat().st_size,
+        modified_at=datetime.now(UTC),
+        status=FileStatus.ok,
+        time_start=files[-1].time_start,
+        time_end=files[-1].time_end,
+        depths=file_depths,
+      )
+    )
 
   repo = open_or_create_repo(dataset.id)
   writer = repo.writable_session(BRANCH)
@@ -364,8 +381,15 @@ async def thermistor_chain(session, filesystem, tmp_path) -> TimeSeries:
   return TimeSeries(dataset=dataset, variables=variables, source=source)
 
 
+def blocks(body: dict) -> list[dict]:
+  return body["blocks"]
+
+
 async def test_profile_values_match_the_source_files(client, thermistor_chain):
-  """The golden test for a timeSeriesProfile, with random time windows and depth ranges, across the change of depths."""
+  """
+  The golden test for a timeSeriesProfile, with random time windows and depth ranges, across the change of depths: one block per
+  file's depths that the window touches, each with only those depths.
+  """
   source = thermistor_chain.source
   times = source.time.values
   rng = np.random.default_rng(3)
@@ -375,16 +399,27 @@ async def test_profile_values_match_the_source_files(client, thermistor_chain):
     params = {"start": iso(times[first]), "end": iso(times[last]), "depth_min": depth_min, "depth_max": depth_max}
     response = await get_data(client, thermistor_chain.dataset.id, **params)
     assert response.status_code == 200, params
-    body = response.json()
 
-    # every depth of the dataset in the depth range, whichever time steps the window has
-    depths = [depth for depth in ALL_DEPTHS if depth_min <= depth <= depth_max]
-    expected = source.isel(time=slice(first, last + 1)).sel(depth=depths)
+    # a.nc has the first 288 time steps with DEPTHS_1, b.nc the rest with DEPTHS_2
+    # (the files with the same depths in the depth range are one block)
+    expected: list[tuple[int, int, list[float]]] = []
+    for start, end, depths in [(0, 288, DEPTHS_1), (288, len(times), DEPTHS_2)]:
+      rows = (max(first, start), min(last + 1, end))
+      in_range = [depth for depth in depths if depth_min <= depth <= depth_max]
+      if rows[0] < rows[1]:
+        if expected and expected[-1][2] == in_range:
+          expected[-1] = (expected[-1][0], rows[1], in_range)
+        else:
+          expected.append((*rows, in_range))
+    expected = [source.isel(time=slice(start, end)).sel(depth=depths) for start, end, depths in expected]
 
-    assert body["coordinates"]["time"]["values"] == [iso(time) for time in expected.time.values], params
-    assert body["coordinates"]["depth"]["values"] == expected.depth.values.tolist(), params
-    assert body["variables"]["temperature"]["values"] == nulls(expected.temp.values), params
-    assert body["variables"]["surface_temperature"]["values"] == nulls(expected.surfacetemp.values), params
+    found = blocks(response.json())
+    assert len(found) == len(expected), params
+    for block, part in zip(found, expected, strict=True):
+      assert block["coordinates"]["time"]["values"] == [iso(time) for time in part.time.values], params
+      assert block["coordinates"]["depth"]["values"] == part.depth.values.tolist(), params
+      assert block["variables"]["temperature"]["values"] == nulls(part.temp.values), params
+      assert block["variables"]["surface_temperature"]["values"] == nulls(part.surfacetemp.values), params
 
 
 async def test_profile_shape(client, thermistor_chain):
@@ -392,47 +427,61 @@ async def test_profile_shape(client, thermistor_chain):
   assert response.status_code == 200
   body = response.json()
   assert body["feature_type"] == "timeSeriesProfile"
-  assert body["coordinates"]["depth"] == {"unit": "m", "dimensions": ["depth"], "values": ALL_DEPTHS}
-  assert len(body["coordinates"]["time"]["values"]) == 288 + 144
-  assert {name: (variable["dimensions"], variable["unit"]) for name, variable in body["variables"].items()} == {
-    "temperature": (["time", "depth"], "degC"),
-    "surface_temperature": (["time"], "degC"),
-  }
+  assert "coordinates" not in body and "variables" not in body  # they're in the blocks
   assert (body["query"]["depth_min"], body["query"]["depth_max"]) == (None, None)
 
-  # a depth that a file doesn't have is null at its time steps: 1.0 m from Jan 3, 3.0 m before
-  temperature = np.array(body["variables"]["temperature"]["values"], dtype="float64")
-  assert np.isnan(temperature[288:, ALL_DEPTHS.index(1.0)]).all()
-  assert np.isnan(temperature[:288, ALL_DEPTHS.index(3.0)]).all()
+  first, second = blocks(body)
+  assert first["coordinates"]["depth"] == {"unit": "m", "dimensions": ["depth"], "values": DEPTHS_1}
+  assert second["coordinates"]["depth"] == {"unit": "m", "dimensions": ["depth"], "values": DEPTHS_2}
+  assert (len(first["coordinates"]["time"]["values"]), len(second["coordinates"]["time"]["values"])) == (288, 144)
+  for block in [first, second]:
+    assert {name: (variable["dimensions"], variable["unit"]) for name, variable in block["variables"].items()} == {
+      "temperature": (["time", "depth"], "degC"),
+      "surface_temperature": (["time"], "degC"),
+    }
+  assert np.array(second["variables"]["temperature"]["values"], dtype="float64").shape == (144, len(DEPTHS_2))
 
 
-async def test_every_depth_even_without_values_in_the_window(client, thermistor_chain):
+async def test_a_window_within_one_period_has_one_block_with_its_depths(client, thermistor_chain):
   response = await get_data(client, thermistor_chain.dataset.id, start="2024-01-03", variables="temperature")
   assert response.status_code == 200
-  body = response.json()
-  assert body["coordinates"]["depth"]["values"] == ALL_DEPTHS
-  temperature = np.array(body["variables"]["temperature"]["values"], dtype="float64")
-  assert np.isnan(temperature[:, ALL_DEPTHS.index(1.0)]).all()  # 1.0 m had no sensor from Jan 3
+  [block] = blocks(response.json())
+  assert block["coordinates"]["depth"]["values"] == DEPTHS_2  # no 1.0 m, which only the earlier file has
 
 
 async def test_depth_range(client, thermistor_chain):
   response = await get_data(client, thermistor_chain.dataset.id, depth_min=1, depth_max=2, end="2023-12-31T00:00:00Z")
   assert response.status_code == 200
   body = response.json()
-  assert body["coordinates"]["depth"]["values"] == [1.0, 1.5, 2.0]  # 1.5 m only has values from Jan 3, null before
   assert (body["query"]["depth_min"], body["query"]["depth_max"]) == (1, 2)
-  expected = thermistor_chain.source.isel(time=[0]).sel(depth=[1.0, 1.5, 2.0]).temp.values
-  assert body["variables"]["temperature"]["values"] == nulls(expected)
+  [block] = blocks(body)
+  assert block["coordinates"]["depth"]["values"] == [1.0, 2.0]  # 1.5 m is only in the later file
+  expected = thermistor_chain.source.isel(time=[0]).sel(depth=[1.0, 2.0]).temp.values
+  assert block["variables"]["temperature"]["values"] == nulls(expected)
+
+
+async def test_periods_with_the_same_depths_in_the_range_are_one_block(client, thermistor_chain):
+  response = await get_data(client, thermistor_chain.dataset.id, depth_max=0.5)  # both files have 0.5 m, and differ deeper
+  assert response.status_code == 200
+  [block] = blocks(response.json())
+  assert block["coordinates"]["depth"]["values"] == [0.5]
+  assert len(block["coordinates"]["time"]["values"]) == 288 + 144
 
 
 async def test_depth_range_without_depths(client, thermistor_chain):
-  """Variables with depth have no values left, the others keep theirs."""
+  """The block stays: variables with depth have no values left, the others keep theirs."""
   response = await get_data(client, thermistor_chain.dataset.id, depth_min=10, end="2023-12-31T00:10:00Z")
   assert response.status_code == 200
-  body = response.json()
-  assert body["coordinates"]["depth"]["values"] == []
-  assert body["variables"]["temperature"]["values"] == [[], []]
-  assert len(body["variables"]["surface_temperature"]["values"]) == 2
+  [block] = blocks(response.json())
+  assert block["coordinates"]["depth"]["values"] == []
+  assert block["variables"]["temperature"]["values"] == [[], []]
+  assert len(block["variables"]["surface_temperature"]["values"]) == 2
+
+
+async def test_window_without_data_has_no_blocks(client, thermistor_chain):
+  response = await get_data(client, thermistor_chain.dataset.id, start="2030-01-01")
+  assert response.status_code == 200
+  assert blocks(response.json()) == []
 
 
 async def test_depth_is_a_coordinate(client, thermistor_chain):
@@ -461,19 +510,27 @@ async def test_invalid_depth_ranges(client, time_series, thermistor_chain):
 # the binary format
 
 
-def decode(content: bytes) -> tuple[dict, dict[str, np.ndarray]]:
-  """The header and the arrays of a binary body, read like the website does, as views on the buffer."""
+def sections(body: dict) -> list[dict]:
+  """The parts of a body with coordinates and variables: its blocks (timeSeriesProfile), or the body itself (timeSeries)."""
+  return body.get("blocks", [body])
+
+
+def decode(content: bytes) -> tuple[dict, list[dict[str, np.ndarray]]]:
+  """The header and the arrays of each section of a binary body, read like the website does, as views on the buffer."""
   length = int.from_bytes(content[:4], "little")
   header = json.loads(content[4 : 4 + length])
   assert (4 + length) % 8 == 0
-  arrays = {}
-  for name, entry in [*header["coordinates"].items(), *header["variables"].items()]:
-    values = entry["values"]
-    assert values["offset"] % 8 == 0
-    count = int(np.prod(values["shape"]))
-    arrays[name] = np.frombuffer(content, dtype=np.dtype(values["dtype"]).newbyteorder("<"), count=count, offset=4 + length + values["offset"])
-    arrays[name] = arrays[name].reshape(values["shape"])
-  return header, arrays
+  found = []
+  for section in sections(header):
+    arrays = {}
+    for name, entry in [*section["coordinates"].items(), *section["variables"].items()]:
+      values = entry["values"]
+      assert values["offset"] % 8 == 0
+      count = int(np.prod(values["shape"]))
+      array = np.frombuffer(content, dtype=np.dtype(values["dtype"]).newbyteorder("<"), count=count, offset=4 + length + values["offset"])
+      arrays[name] = array.reshape(values["shape"])
+    found.append(arrays)
+  return header, found
 
 
 def as_json(values: np.ndarray) -> list:
@@ -482,48 +539,51 @@ def as_json(values: np.ndarray) -> list:
 
 
 async def test_binary_time_series_has_the_values_of_the_json(client, time_series):
-  await check_binary_matches_json(client, time_series.dataset)
+  await check_binary_matches_json(client, time_series.dataset, sections_expected=1)
 
 
 async def test_binary_profile_has_the_values_of_the_json(client, thermistor_chain):
-  await check_binary_matches_json(client, thermistor_chain.dataset)
+  await check_binary_matches_json(client, thermistor_chain.dataset, sections_expected=2)  # the window spans the change of depths
 
 
-async def check_binary_matches_json(client, dataset: Dataset) -> None:
+async def check_binary_matches_json(client, dataset: Dataset, sections_expected: int) -> None:
   params = {"start": "2023-12-31T23:00:00Z", "end": "2024-01-03T01:00:00Z"}
   json_body = (await get_data(client, dataset.id, **params)).json()
   response = await get_data(client, dataset.id, format="binary", **params)
   assert response.status_code == 200
   assert response.headers["content-type"] == "application/vnd.datalakes.data"
   assert response.headers["etag"] == f'"{dataset.id}-v{dataset.version}"'
-  header, arrays = decode(response.content)
+  header, found = decode(response.content)
 
   # the header is the JSON document with where each array is instead of its values, and times in milliseconds
-  without_values = {**json_body, "coordinates": {}, "variables": {}}
-  assert {**header, "coordinates": {}, "variables": {}} == without_values
-  assert header["coordinates"]["time"]["unit"] == "milliseconds since 1970-01-01T00:00:00Z"
-  times = [datetime.fromtimestamp(ms / 1000, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z") for ms in arrays["time"]]
-  assert times == json_body["coordinates"]["time"]["values"]
-  assert header["coordinates"]["time"]["values"]["dtype"] == "float64"
+  outside = {key: value for key, value in json_body.items() if key not in ["coordinates", "variables", "blocks"]}
+  assert {key: value for key, value in header.items() if key not in ["coordinates", "variables", "blocks"]} == outside
+  assert len(sections(header)) == len(sections(json_body)) == sections_expected
 
-  for name, variable in json_body["variables"].items():
-    entry = header["variables"][name]
-    assert {key: value for key, value in entry.items() if key != "values"} == {key: value for key, value in variable.items() if key != "values"}
-    assert entry["values"]["dtype"] == "float32"
-    expected = np.array(variable["values"], dtype="float64").astype("float32")  # None becomes NaN
-    assert as_json(arrays[name]) == as_json(expected), name
+  for section, arrays, json_section in zip(sections(header), found, sections(json_body), strict=True):
+    time = section["coordinates"]["time"]
+    assert time["unit"] == "milliseconds since 1970-01-01T00:00:00Z"
+    assert time["values"]["dtype"] == "float64"
+    times = [datetime.fromtimestamp(ms / 1000, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z") for ms in arrays["time"]]
+    assert times == json_section["coordinates"]["time"]["values"]
 
-  if "depth" in json_body["coordinates"]:
-    assert arrays["depth"].tolist() == json_body["coordinates"]["depth"]["values"]
-    assert header["variables"]["temperature"]["values"]["shape"] == [len(times), len(arrays["depth"])]
+    for name, variable in json_section["variables"].items():
+      entry = section["variables"][name]
+      assert {key: value for key, value in entry.items() if key != "values"} == {key: value for key, value in variable.items() if key != "values"}
+      assert entry["values"]["dtype"] == "float32"
+      expected = np.array(variable["values"], dtype="float64").astype("float32")  # None becomes NaN
+      assert as_json(arrays[name]) == as_json(expected), name
+
+    if "depth" in json_section["coordinates"]:
+      assert arrays["depth"].tolist() == json_section["coordinates"]["depth"]["values"]
+      assert section["variables"]["temperature"]["values"]["shape"] == [len(times), len(arrays["depth"])]
 
 
 async def test_binary_without_data(client, thermistor_chain):
   response = await get_data(client, thermistor_chain.dataset.id, format="binary", start="2030-01-01", variables="temperature")
   assert response.status_code == 200
-  header, arrays = decode(response.content)
-  assert (arrays["time"].shape, arrays["depth"].shape) == ((0,), (len(ALL_DEPTHS),))  # no time steps, but the dataset's depths
-  assert header["variables"]["temperature"]["values"]["shape"] == [0, len(ALL_DEPTHS)]
+  header, found = decode(response.content)
+  assert (header["blocks"], found) == ([], [])
 
 
 # the CSV format

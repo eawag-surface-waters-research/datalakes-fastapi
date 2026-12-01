@@ -15,6 +15,8 @@ import numpy as np
 import xarray as xr
 from zarr.abc.store import Store
 
+from app.depth_periods import DepthPeriod
+
 MAX_CONCURRENT_READS = 4
 READ_POOL = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_READS, thread_name_prefix="data-read")  # thread pool for running CPU-bound read operations
 
@@ -72,6 +74,38 @@ def read_data(
         values[name] = np.full(shape, np.nan)
 
   return Data(times=times[time_range], depths=depths, values=values)
+
+
+def split_by_depths(data: Data, periods: list[DepthPeriod]) -> list[Data]:
+  """
+  Splits a `timeSeriesProfile`'s data into one part per period of constant depths, each with only the depths of its period.
+  Neighbouring periods with the same depths within the requested depth range are one part.
+  """
+  assert data.depths is not None
+  if not periods:
+    return [data] if len(data.times) else []  # no depths in the file index
+
+  # the time steps of a period run from its start to the next period's start. The first one also takes any earlier time steps
+  starts = np.array([_datetime64(period.start) for period in periods[1:]], dtype="datetime64[ns]")
+  bounds = [0, *np.searchsorted(data.times, starts, side="left").tolist(), len(data.times)]
+
+  # the rows (time steps) and columns (depths) of each part
+  slices: list[tuple[int, int, np.ndarray]] = []
+  for period, first, last in zip(periods, bounds[:-1], bounds[1:], strict=True):
+    if first == last:
+      continue  # no time steps in this period
+    columns = np.isin(data.depths, period.depths)  # the depths of the period among the requested ones
+
+    if slices and np.array_equal(slices[-1][2], columns):
+      slices[-1] = (slices[-1][0], last, columns)  # the same depths as the part before, so it continues
+    else:  # a new part
+      slices.append((first, last, columns))
+
+  parts = []
+  for first, last, columns in slices:
+    values = {name: array[first:last, columns] if array.ndim == 2 else array[first:last] for name, array in data.values.items()}
+    parts.append(Data(times=data.times[first:last], depths=data.depths[columns], values=values))
+  return parts
 
 
 def _datetime64(value: datetime | None) -> np.datetime64 | None:

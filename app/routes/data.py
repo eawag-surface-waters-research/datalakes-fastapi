@@ -1,3 +1,4 @@
+import copy
 import csv
 import io
 import json
@@ -10,13 +11,14 @@ from fastapi import APIRouter, Header, Query, Response
 from sqlmodel import col, select
 
 from app.database import SessionDep
-from app.enums import DataFormat, DatasetKind, FeatureType, VariableRole
+from app.depth_periods import DepthPeriod, FileDepths, depth_periods
+from app.enums import DataFormat, DatasetKind, FeatureType, FileStatus, VariableRole
 from app.errors import ApiError, ErrorResponse, not_found
 from app.file_reading import depth_variable
-from app.models import Dataset, Parameter, Variable
+from app.models import Dataset, File, Parameter, Variable
 from app.openapi import PUBLIC_TAG
 from app.params import parse_time_range
-from app.reading import Data, in_read_pool, read_data
+from app.reading import Data, in_read_pool, read_data, split_by_depths
 from app.repos import snapshot_store
 from app.schemas.data import DataResponse
 
@@ -24,6 +26,7 @@ router = APIRouter(tags=["Data"])
 
 SUPPORTED_FEATURE_TYPES = [FeatureType.time_series, FeatureType.time_series_profile]
 
+TEMPERATURE_METADATA = {"parameter": "Water temperature", "unit": "degC", "dimensions": ["time", "depth"], "flag_for": None}
 TIME_SERIES_PROFILE_EXAMPLE = {
   "dataset_id": 123,
   "version": 14,
@@ -31,24 +34,27 @@ TIME_SERIES_PROFILE_EXAMPLE = {
   "query": {
     "variables": ["temperature"],
     "start": "2024-03-01T00:00:00Z",
-    "end": "2024-03-01T00:10:00Z",
+    "end": "2024-03-01T00:20:00Z",
     "depth_min": 0,
     "depth_max": 1.5,
     "mask": False,
   },
-  "coordinates": {
-    "time": {"unit": "UTC", "dimensions": ["time"], "values": ["2024-03-01T00:00:00.000Z", "2024-03-01T00:10:00.000Z"]},
-    "depth": {"unit": "m", "dimensions": ["depth"], "values": [0.5, 1.0, 1.5]},
-  },
-  "variables": {
-    "temperature": {
-      "parameter": "Water temperature",
-      "unit": "degC",
-      "dimensions": ["time", "depth"],
-      "flag_for": None,
-      "values": [[6.1, 6.0, 5.9], [6.1, 6.0, None]],
+  "blocks": [
+    {
+      "coordinates": {
+        "time": {"unit": "UTC", "dimensions": ["time"], "values": ["2024-03-01T00:00:00.000Z", "2024-03-01T00:10:00.000Z"]},
+        "depth": {"unit": "m", "dimensions": ["depth"], "values": [0.5, 1.5]},
+      },
+      "variables": {"temperature": {**TEMPERATURE_METADATA, "values": [[6.1, 5.9], [6.1, None]]}},
     },
-  },
+    {
+      "coordinates": {
+        "time": {"unit": "UTC", "dimensions": ["time"], "values": ["2024-03-01T00:20:00.000Z"]},
+        "depth": {"unit": "m", "dimensions": ["depth"], "values": [0.5, 1.0, 1.5]},
+      },
+      "variables": {"temperature": {**TEMPERATURE_METADATA, "values": [[6.2, 6.0, 5.9]]}},
+    },
+  ],
 }
 
 TIME_SERIES_EXAMPLE = {
@@ -133,7 +139,10 @@ IfNoneMatch = Annotated[
         "application/json": {
           "examples": {
             "timeSeries": {"summary": "A weather station (timeSeries)", "value": TIME_SERIES_EXAMPLE},
-            "timeSeriesProfile": {"summary": "A thermistor chain (timeSeriesProfile), 0–1.5 m", "value": TIME_SERIES_PROFILE_EXAMPLE},
+            "timeSeriesProfile": {
+              "summary": "A thermistor chain (timeSeriesProfile), 0–1.5 m, with a sensor added",
+              "value": TIME_SERIES_PROFILE_EXAMPLE,
+            },
           }
         },
         "text/csv": {"schema": {"type": "string"}, "example": TIME_SERIES_CSV_EXAMPLE},
@@ -165,15 +174,17 @@ async def get_data(
   `ETag` header.
 
   - `timeSeries`: variables have the dimension `time`.
-  - `timeSeriesProfile`: variables have the dimensions `time` and `depth`, or only `time` (e.g. a surface temperature). `depth` holds
-    every depth the dataset has had within `depth_min` and `depth_max`. If the depths changed over time (a thermistor chain with more
-    sensors, say), a value is `null` where that depth had no sensor at that time.
+  - `timeSeriesProfile`: variables have the dimensions `time` and `depth`, or only `time` (e.g. a surface temperature). The depths can
+    change over time, so instead of `coordinates` and `variables`, the response has
+    `blocks`: one per period of constant depths that the time range touches, in time order. Each block has `coordinates` and
+    `variables` like a `timeSeries` response, with the time steps of its period and only its depths within `depth_min` and
+    `depth_max`.
   - `profile` datasets can't be read yet (501).
 
-  A time range without data returns empty arrays. Missing values are `null`.
+  A time range without data returns empty arrays (no blocks for a `timeSeriesProfile`). Missing values are `null`.
 
   **Binary format** (`format=binary`, media type `application/vnd.datalakes.data`): the same document, but each `values` is replaced
-  by where its values are, `{"dtype": "float32", "shape": [51240, 48], "offset": 409920}`. The body is:
+  by where its values are, `{"dtype": "float32", "shape": [51240, 48], "offset": 409920}`, also inside the blocks. The body is:
 
   1. the length of the header in bytes, as a little-endian 32-bit unsigned integer;
   2. the header, the document as UTF-8 JSON, padded with spaces so that what follows starts at a multiple of 8 bytes;
@@ -234,26 +245,29 @@ async def get_data(
       "depth_max": depth_max,
       "mask": False,
     },
-    "coordinates": {time_variable.name: {"unit": "UTC", "dimensions": [time_variable.name], "values": []}},
+  }
+
+  section: dict[str, Any] = {
+    "coordinates": {time_variable.name: {"unit": "UTC", "dimensions": [time_variable.name], "values": None}},
     "variables": {
       variable.name: {
         "parameter": parameter,
         "unit": variable.unit,
         "dimensions": [time_variable.name, depth.name] if has_depth(variable, depth) else [time_variable.name],
         "flag_for": variable.flag_for,
-        "values": [],
+        "values": None,
       }
       for variable, parameter in zip(selected, parameters, strict=True)
     },
   }
   if depth is not None:
-    body["coordinates"][depth.name] = {"unit": depth.unit, "dimensions": [depth.name], "values": []}
+    section["coordinates"][depth.name] = {"unit": depth.unit, "dimensions": [depth.name], "values": None}
+  periods = None if depth is None else await load_depth_periods(session, dataset_id, start_time, end_time)
 
   # reading and writing the data both take long for large responses, so both run in the read pool
   names = {variable.name: has_depth(variable, depth) for variable in selected}
-  content = await in_read_pool(
-    read_body, format, body, dataset_id, dataset.snapshot_id, time_variable.name, names, start_time, end_time, depth, depth_min, depth_max
-  )
+  read = (dataset_id, dataset.snapshot_id, time_variable.name, names, start_time, end_time, depth, depth_min, depth_max)
+  content = await in_read_pool(read_body, format, body, section, periods, *read)
   return Response(content=content, media_type=MEDIA_TYPES[format], headers={"ETag": etag})
 
 
@@ -308,12 +322,27 @@ async def parameter_names(session: SessionDep, variables: Sequence[Variable]) ->
   return [names.get(variable.parameter_id) for variable in variables]
 
 
+async def load_depth_periods(session: SessionDep, dataset_id: int, start: datetime | None, end: datetime | None) -> list[DepthPeriod]:
+  """The periods of constant depths in the time range, from the depths of the dataset's files whose data it has."""
+  query = select(File.path, File.time_start, File.time_end, File.depths).where(
+    File.dataset_id == dataset_id, File.status == FileStatus.ok, col(File.depths).is_not(None), col(File.time_start).is_not(None)
+  )
+  if start is not None:
+    query = query.where(col(File.time_end) >= start)
+  if end is not None:
+    query = query.where(col(File.time_start) <= end)
+  files = (await session.exec(query)).all()
+  return depth_periods([FileDepths(path, time_start, time_end, tuple(depths)) for path, time_start, time_end, depths in files])
+
+
 MEDIA_TYPES = {DataFormat.json: "application/json", DataFormat.binary: "application/vnd.datalakes.data", DataFormat.csv: "text/csv"}
 
 
 def read_body(
   format: DataFormat,
   body: dict[str, Any],
+  section: dict[str, Any],
+  periods: list[DepthPeriod] | None,
   dataset_id: int,
   snapshot_id: str,
   time_name: str,
@@ -324,45 +353,66 @@ def read_body(
   depth_min: float | None,
   depth_max: float | None,
 ) -> bytes:
-  """Reads the values of the variables in `body` from the dataset's snapshot and returns the whole body in the correct format."""
+  """
+  Reads the values of the variables from the dataset's snapshot, puts them into the body, and returns it in the format.
+  Without depth `periods` (a timeSeries), the data is one part at the top of the body. With them, it's split into `blocks`.
+  """
   depth_name = depth.name if depth else None
   data = read_data(snapshot_store(dataset_id, snapshot_id), time_name, names, start, end, depth_name, depth_min, depth_max)
+  if periods is None:
+    body |= fill(section, data, time_name, depth_name)
+  else:
+    body["blocks"] = [fill(section, part, time_name, depth_name) for part in split_by_depths(data, periods)]
+
   if format == DataFormat.binary:
-    return binary_body(body, data, time_name, depth_name)
+    return binary_body(body, time_name)
   if format == DataFormat.csv:
-    return csv_body(body, data, time_name)
-  return json_body(body, data, time_name, depth_name)
+    return csv_body(body, time_name)
+  return json_body(body)
 
 
-def json_body(body: dict[str, Any], data: Data, time_name: str, depth_name: str | None) -> bytes:
-  body["coordinates"][time_name]["values"] = iso_times(data.times)
-  if depth_name is not None and data.depths is not None:
-    body["coordinates"][depth_name]["values"] = json_values(data.depths)
-  for name, variable in body["variables"].items():
-    variable["values"] = json_values(data.values[name])
-  return json.dumps(body, separators=(",", ":"), allow_nan=False).encode()
+def fill(section: dict[str, Any], data: Data, time_name: str, depth_name: str | None) -> dict[str, Any]:
+  """A copy of the section with the values of the data, as arrays. The format writers turn them into JSON or bytes."""
+  filled = copy.deepcopy(section)
+  filled["coordinates"][time_name]["values"] = data.times
+  if depth_name is not None:
+    filled["coordinates"][depth_name]["values"] = data.depths
+  for name, variable in filled["variables"].items():
+    variable["values"] = data.values[name]
+  return filled
 
 
-def binary_body(body: dict[str, Any], data: Data, time_name: str, depth_name: str | None) -> bytes:
+def sections(body: dict[str, Any]) -> list[dict[str, Any]]:
+  """The parts of the body that have coordinates and variables: its blocks, or the body itself."""
+  return body.get("blocks", [body])
+
+
+def json_body(body: dict[str, Any]) -> bytes:
+  def to_json(values: np.ndarray) -> list[Any]:  # called for each array
+    return iso_times(values) if values.dtype.kind == "M" else json_values(values)
+
+  return json.dumps(body, separators=(",", ":"), allow_nan=False, default=to_json).encode()
+
+
+def binary_body(body: dict[str, Any], time_name: str) -> bytes:
   """The header (the body, with where each array is instead of its values), then the arrays."""
-  time = body["coordinates"][time_name]
-  time["unit"] = "milliseconds since 1970-01-01T00:00:00Z"
+  arrays = []
+  for section in sections(body):
+    for name, coordinate in section["coordinates"].items():
+      if name == time_name:
+        # time is milliseconds since 1970-01-01 UTC as float64. "<f8" ensures little-endian float64
+        coordinate["unit"] = "milliseconds since 1970-01-01T00:00:00Z"
+        arrays.append((coordinate, coordinate["values"].astype("datetime64[ms]").astype("int64").astype("<f8")))
+      else:
+        arrays.append((coordinate, coordinate["values"].astype("<f8")))  # depth, float64
 
-  # time is milliseconds since 1970-01-01 UTC as float64
-  # "<f8" ensures little-endian float64
-  arrays = [(time, data.times.astype("datetime64[ms]").astype("int64").astype("<f8"))]
+    # each variable is float32, little-endian, with NaN for missing values
+    for variable in section["variables"].values():
+      values = variable["values"].astype("<f4")
+      values[~np.isfinite(values)] = np.nan
+      arrays.append((variable, values))
 
-  # depth is float64, little-endian
-  if depth_name is not None and data.depths is not None:
-    arrays.append((body["coordinates"][depth_name], data.depths.astype("<f8")))
-
-  # each variable is float32, little-endian, with NaN for missing values
-  for name, variable in body["variables"].items():
-    values = data.values[name].astype("<f4")
-    values[~np.isfinite(values)] = np.nan
-    arrays.append((variable, values))
-
-  # concatenate the arrays (time, depth, each variable) into one bytes object
+  # concatenate the arrays into one bytes object
   chunks, offset = [], 0
   for entry, array in arrays:
     entry["values"] = {"dtype": array.dtype.name, "shape": list(array.shape), "offset": offset}
@@ -378,11 +428,11 @@ def binary_body(body: dict[str, Any], data: Data, time_name: str, depth_name: st
   return len(header).to_bytes(4, "little") + header + b"".join(chunks)
 
 
-def csv_body(body: dict[str, Any], data: Data, time_name: str) -> bytes:
-  """A header row, then one row per time: the time and each variable's value, empty where it's missing. Only for variables on time."""
+def csv_body(body: dict[str, Any], time_name: str) -> bytes:
+  """A header row, then one row per time: the time and each variable's value, empty where it's missing. Only for a timeSeries."""
   names = [time_name, *body["variables"]]
   # json_values has `None` for missing values, which the csv module writes as an empty field
-  columns = [iso_times(data.times)] + [json_values(data.values[name]) for name in body["variables"]]
+  columns = [iso_times(body["coordinates"][time_name]["values"])] + [json_values(variable["values"]) for variable in body["variables"].values()]
 
   out = io.StringIO()
   writer = csv.writer(out, lineterminator="\n")
