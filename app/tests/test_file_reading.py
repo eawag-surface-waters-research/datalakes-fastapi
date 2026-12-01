@@ -311,6 +311,10 @@ def test_cast_depth_variable_is_the_coordinate_with_the_depth_parameter():
       r"every variable is on the time variable's dimension \(time\), these aren't: grid",
     ),
     ([CAST_TIME.model_copy(update={"dimensions": ["time", "depth"]}), CAST_DEPTH], r"time variable 'time' has dimensions \(time, depth\)"),
+    (
+      [*CAST_VARIABLES, CAST_TEMPERATURE.model_copy(update={"name": "latitude"})],
+      "the names profile_time, latitude, longitude, row_size are kept for the casts' own values, rename: latitude",
+    ),
   ],
 )
 def test_variables_that_dont_fit_a_profile(variables, message):

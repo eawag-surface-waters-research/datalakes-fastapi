@@ -3,8 +3,8 @@ from datetime import datetime
 
 from pydantic import Field
 
-from app.enums import JobType
-from app.file_reading import SUPPORTED_FEATURE_TYPES, DataError, depth_variable
+from app.enums import FeatureType, JobType
+from app.file_reading import DataError, cast_depth_variable, depth_variable
 from app.repos import BRANCH, clean_up, open_or_create_repo
 from app.worker.build import (
   FailedFile,
@@ -12,6 +12,7 @@ from app.worker.build import (
   WriteMode,
   affected_range,
   check_files,
+  depth_parameter_id,
   load_sources,
   load_variables,
   switch,
@@ -69,11 +70,13 @@ class SyncHandler(Handler[NoParams]):
     feature_type = dataset.feature_type
     if feature_type is None:
       raise JobError(f"Dataset {context.dataset_id} has no feature_type")
-    if feature_type not in SUPPORTED_FEATURE_TYPES:
-      raise JobError(f"{feature_type} datasets can't be built yet")
+    profile = feature_type == FeatureType.profile
 
     try:
-      depth = depth_variable(variables, feature_type)  # a timeSeriesProfile's, whose values make up the depth axis
+      if profile:
+        depth = cast_depth_variable(variables, await depth_parameter_id(context))  # the casts' depth coordinate
+      else:
+        depth = depth_variable(variables, feature_type)  # a timeSeriesProfile's, whose values make up the depth axis
     except DataError as error:
       raise JobError(f"Dataset {context.dataset_id}'s variables don't fit a {feature_type}: {error}") from None
 
@@ -81,7 +84,8 @@ class SyncHandler(Handler[NoParams]):
     #  - Not built yet (strict): every archived file is checked, and one failing or unsupported file fails the job before anything is written.
     #  - Built: only the `new` files are checked. A failing file is marked `failed` and skipped, a file in another format is marked `ignored`, the others go on.
     with context.progress_range(FETCH_PROGRESS, CHECK_PROGRESS):
-      checked = await check_files(context, dataset, variables, depth)
+      checked = await check_files(context, dataset, variables, depth, profile)
+
     result = SyncResult(
       **fetched.result.model_dump(),
       files_checked=len(checked.checks),
@@ -124,11 +128,11 @@ class SyncHandler(Handler[NoParams]):
     if changes is not None and session.has_uncommitted_changes:
       for warning in changes.written.warnings:
         await context.log(f"Warning: {warning}")
-      await context.log(_describe(changes))
+      await context.log(_describe(changes, "casts" if profile else "time steps"))
       snapshot_id = session.commit(f"job {context.job_id}: {changes.mode} ({changes.reason})", metadata={"job_id": context.job_id})
 
     # 7. In one transaction: switch to the new snapshot, recompute the time and depth extents, increase the `version`, and mark the written files `ok`.
-    result.version = await switch(context, context.dataset_id, changes, snapshot_id, checked.passed)
+    result.version = await switch(context, context.dataset_id, changes, snapshot_id, checked.passed, depth_from_index=profile)
     if snapshot_id is not None and changes is not None:
       result.write, result.written_from, result.snapshot_id = changes.mode, changes.written_from, snapshot_id
       await context.log(f"Switched to the new data, the dataset's version is now {result.version}")
@@ -153,11 +157,11 @@ class SyncHandler(Handler[NoParams]):
     return result
 
 
-def _describe(changes: Update) -> str:
+def _describe(changes: Update, rows_name: str) -> str:
   rows = changes.written.rows
   if changes.mode == WriteMode.all:
-    return f"Wrote all data, {rows} time steps, as {changes.reason}"
+    return f"Wrote all data, {rows} {rows_name}, as {changes.reason}"
   start = changes.written_from.isoformat() if changes.written_from else "?"
   if changes.mode == WriteMode.in_place:
-    return f"Rewrote {rows} time steps in place from {start}, as {changes.reason}"
-  return f"Rewrote the data from {start}, {rows} time steps, as {changes.reason}"
+    return f"Rewrote {rows} {rows_name} in place from {start}, as {changes.reason}"
+  return f"Rewrote the data from {start}, {rows} {rows_name}, as {changes.reason}"

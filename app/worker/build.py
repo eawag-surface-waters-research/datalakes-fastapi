@@ -8,13 +8,14 @@ import numpy as np
 import xarray as xr
 from icechunk import Session
 from pydantic import BaseModel
-from sqlmodel import col, select, update
+from sqlmodel import col, func, select, update
 
+from app.cast_store import expected_arrays, rewrite_casts, write_casts
 from app.datastore import SourceFile, Written, array_names, rewrite_region, write
 from app.enums import FeatureType, FileStatus
 from app.file_checks import FileCheck, check_file
-from app.file_reading import depth_variable, time_variable
-from app.models import Dataset, File, Variable
+from app.file_reading import DEPTH_CF_NAME, PROFILE_TIME, depth_variable, time_variable
+from app.models import Dataset, File, Parameter, Variable
 from app.schemas.variables import VariableCommon
 from app.storage import raw_dir
 from app.worker.context import JobContext, JobError
@@ -83,11 +84,19 @@ async def load_variables(context: JobContext, dataset_id: int) -> tuple[Dataset,
   return dataset, variables
 
 
-async def check_files(context: JobContext, dataset: Dataset, variables: list[Variable], depth_variable: VariableCommon | None = None) -> Checked:
+async def depth_parameter_id(context: JobContext) -> int | None:
+  """The id of the parameter that marks a profile's depth coordinate, the one with the `cf_name` `DEPTH_CF_NAME`."""
+  async with context.session() as session:
+    return (await session.exec(select(Parameter.id).where(Parameter.cf_name == DEPTH_CF_NAME).order_by(col(Parameter.id)))).first()
+
+
+async def check_files(
+  context: JobContext, dataset: Dataset, variables: list[Variable], depth_variable: VariableCommon | None = None, profile: bool = False
+) -> Checked:
   """
   Checks the files to build and records the outcome in the file index: a failing file is marked `failed` with its problems, a file
-  that isn't NetCDF `ignored` (built datasets only), and a passing file stays `new` with the time range it covers.
-  Reports progress from 0 to 1.
+  that isn't NetCDF `ignored` (built datasets only), and a passing file stays `new` with the time range it covers and its depths.
+  `profile` for a profile dataset, whose `depth_variable` is its casts' depth coordinate. Reports progress from 0 to 1.
   """
   assert dataset.id is not None
 
@@ -107,7 +116,7 @@ async def check_files(context: JobContext, dataset: Dataset, variables: list[Var
   checks: dict[str, FileCheck] = {}
   for done, path in enumerate(paths, start=1):
     # in a thread, so the event loop stays free and the worker sees cancel requests and timeouts while a big file is checked
-    checks[path] = await asyncio.to_thread(check_file, archive_path / path, variables, depth_variable)
+    checks[path] = await asyncio.to_thread(check_file, archive_path / path, variables, depth_variable, profile=profile)
     await context.progress(done / len(paths))
 
   failed = [path for path, check in checks.items() if not check.ok and (strict or not check.unsupported)]
@@ -163,6 +172,9 @@ def write_changes(
 
   Returns `None` if there is nothing to write.
   """
+  if feature_type == FeatureType.profile:
+    return _write_cast_changes(session, sources, variables, affected, build_everything_reason)
+
   time_name = time_variable(variables).name
   depth_var = depth_variable(variables, feature_type)
   current_var_names = array_names(session)
@@ -207,11 +219,48 @@ def write_changes(
   return Update(WriteMode.from_time, written, start, "the changed files add or remove time steps")
 
 
-async def switch(context: JobContext, dataset_id: int, changes: Update | None, snapshot_id: str | None, passed: list[str]) -> int:
+def _write_cast_changes(
+  session: Session,
+  sources: list[SourceFile],
+  variables: list[Variable],
+  affected: tuple[datetime, datetime] | None,
+  build_everything_reason: str | None,
+) -> Update | None:
+  """`write_changes` for a profile dataset, whose files are casts: all casts, the affected casts in place, or the casts from the first affected one on."""
+  names = array_names(session)
+  has_data = PROFILE_TIME in names
+  if build_everything_reason is None:
+    if not has_data:
+      build_everything_reason = "the store has no data yet"
+    elif names != expected_arrays(variables):
+      build_everything_reason = "the dataset's variables changed"
+
+  if build_everything_reason is not None:
+    if not sources and not has_data:
+      return None
+    return Update(WriteMode.all, write_casts(session, sources, variables), None, build_everything_reason)
+
+  if affected is None:
+    return None
+
+  start, end = affected
+  written = rewrite_casts(session, sources, variables, start, end)
+  if written is not None:
+    return Update(WriteMode.in_place, written, start, "the changed files have the same casts with the same number of samples as before")
+
+  written = write_casts(session, sources, variables, start)
+  return Update(WriteMode.from_time, written, start, "the changed files add, remove or resize casts")
+
+
+async def switch(
+  context: JobContext, dataset_id: int, changes: Update | None, snapshot_id: str | None, passed: list[str], depth_from_index: bool = False
+) -> int:
   """
   In one transaction: points the dataset at the committed snapshot with the extents of its data, increases its `version` and
   marks the files that passed the checks `ok`.
   `built_at` is set if the dataset has data.
+  With `depth_from_index` (a profile dataset), the depth extents are the range of its `ok` files' depths in the index, as the store
+  only has its casts' samples.
   Without a snapshot (nothing was written) only the files are marked.
 
   Returns the dataset's version.
@@ -232,6 +281,9 @@ async def switch(context: JobContext, dataset_id: int, changes: Update | None, s
         "depth_max": written.depth_max,
         "version": col(Dataset.version) + 1,
       }
+      if depth_from_index:
+        query = select(func.min(File.depth_min), func.max(File.depth_max)).where(File.dataset_id == dataset_id, File.status == FileStatus.ok)
+        values["depth_min"], values["depth_max"] = (await session.exec(query)).one()
       if written.time_start is not None:
         values["built_at"] = datetime.now(UTC)
 

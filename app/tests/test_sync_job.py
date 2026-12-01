@@ -12,7 +12,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app import repos
 from app.enums import FeatureType, FileStatus, JobStatus, JobType, VariableRole
-from app.models import Dataset, Job, Variable
+from app.models import Dataset, Job, Parameter, Variable
 from app.repos import BRANCH, open_repo, snapshot_store
 from app.storage import repo_dir
 from app.tests.test_fetch import Bucket, add_dataset, fetch, index, result
@@ -516,13 +516,149 @@ async def test_sync_without_feature_type_fails(worker_engine, make_worker, bucke
   assert "Checking" not in job.log
 
 
-async def test_sync_of_a_profile_dataset_fails(worker_engine, make_worker, bucket, filesystem, tmp_path):
-  bucket.put("a.nc", netcdf(tmp_path))
-  dataset_id = await add_dataset(worker_engine, bucket, feature_type=FeatureType.profile)
-  await add_variables(worker_engine, dataset_id)
+# profiles: one cast per file
+
+
+def cast_netcdf(tmp_path: Path, start: int, depths: list[float], value: float = 5.0, comment: str = "") -> bytes:
+  """A CTD cast with a sample every second, everything on one dimension as in datasets 674 and 667."""
+  depths_array = np.array(depths, dtype="float64")
+  ds = xr.Dataset(
+    {
+      "Temp": ("time", np.full(len(depths), value), {"units": "degC"}),
+      "depth": ("time", depths_array, {"units": "m"}),
+      "Press": ("time", depths_array * 1.01, {"units": "dbar"}),
+    },
+    coords={"time": ("time", start + np.arange(len(depths), dtype="float64"), {"units": UNIX_UNITS})},
+    attrs={"latitude": 46.49, "longitude": 6.67, "comment": comment},
+  )
+  path = tmp_path / f"cast-{start}-{len(depths)}-{value}-{len(comment)}.nc"
+  ds.to_netcdf(path)
+  return path.read_bytes()
+
+
+async def add_casts(engine: AsyncEngine, bucket, depth_parameter: bool = True) -> int:
+  """A profile dataset with time, depth (with the depth parameter), pressure (another coordinate) and temperature."""
+  dataset_id = await add_dataset(engine, bucket, feature_type=FeatureType.profile)
+  async with AsyncSession(engine) as session:
+    depth = (await session.exec(select(Parameter).where(Parameter.cf_name == "depth"))).first()
+    if depth is None:
+      depth = Parameter(name="Depth", cf_name="depth")
+      session.add(depth)
+      await session.flush()
+    session.add(Variable(dataset_id=dataset_id, name="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
+    session.add(
+      Variable(
+        dataset_id=dataset_id,
+        name="depth",
+        source_name="depth",
+        role=VariableRole.coordinate,
+        dimensions=["time"],
+        unit="m",
+        parameter_id=depth.id if depth_parameter else None,
+      )
+    )
+    session.add(Variable(dataset_id=dataset_id, name="pressure", source_name="Press", role=VariableRole.coordinate, dimensions=["time"], unit="dbar"))
+    session.add(Variable(dataset_id=dataset_id, name="temperature", source_name="Temp", role=VariableRole.data, dimensions=["time"], unit="degC"))
+    await session.commit()
+  return dataset_id
+
+
+async def test_sync_writes_the_casts_of_a_profile_dataset(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", cast_netcdf(tmp_path, START, [0.5, 1.0, 1.5, 1.0]))  # down and up again
+  bucket.put("b.nc", cast_netcdf(tmp_path, START + 86_400, [0.4, 2.0], value=6.0))
+  dataset_id = await add_casts(worker_engine, bucket)
+
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  assert job.result is not None and job.result["write"] == "all"
+  assert "Wrote all data, 2 casts, as the dataset has never been built" in job.log
+
+  data = await read_data(worker_engine, dataset_id)
+  assert data["row_size"].values.tolist() == [4, 2]
+  assert data["depth"].values.tolist() == [0.5, 1.0, 1.5, 1.0, 0.4, 2.0]
+  assert data["temperature"].values.tolist() == [5.0] * 4 + [6.0] * 2
+  assert np.allclose(data["pressure"].values, np.array([0.5, 1.0, 1.5, 1.0, 0.4, 2.0]) * 1.01)
+  assert data["latitude"].values.tolist() == [46.49, 46.49]
+
+  dataset = await get_dataset(worker_engine, dataset_id)
+  assert (dataset.time_start, dataset.time_end) == (datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC), datetime(2023, 11, 15, 22, 13, 20, tzinfo=UTC))
+  assert (dataset.depth_min, dataset.depth_max) == (0.4, 2.0)  # from the file index
+  files = await index(worker_engine, dataset_id)
+  assert {path: (file.status, file.depth_min, file.depth_max, file.depths) for path, file in files.items()} == {
+    "a.nc": (FileStatus.ok, 0.5, 1.5, None),
+    "b.nc": (FileStatus.ok, 0.4, 2.0, None),
+  }
+
+
+async def test_profile_without_a_depth_coordinate_fails_before_the_checks(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", cast_netcdf(tmp_path, START, [0.5, 1.0]))
+  dataset_id = await add_casts(worker_engine, bucket, depth_parameter=False)
   job = await sync(worker_engine, make_worker, dataset_id)
   assert job.status == JobStatus.failed
-  assert job.error == "profile datasets can't be built yet"
+  assert job.error == (
+    f"Dataset {dataset_id}'s variables don't fit a profile: a profile needs exactly one coordinate variable with the parameter depth, the dataset has 0"
+  )
+  assert "Checking" not in job.log
+
+
+async def test_appending_a_cast_writes_from_its_time(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", cast_netcdf(tmp_path, START, [0.5, 1.0]))
+  dataset_id = await add_casts(worker_engine, bucket)
+  await sync(worker_engine, make_worker, dataset_id)
+
+  bucket.put("b.nc", cast_netcdf(tmp_path, START_2024, [0.5, 1.0, 1.5], value=7.0))
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  assert job.result is not None
+  assert (job.result["write"], job.result["written_from"]) == ("from", "2024-03-09T16:00:00Z")
+  assert "Rewrote the data from 2024-03-09T16:00:00+00:00, 1 casts, as the changed files add, remove or resize casts" in job.log
+  data = await read_data(worker_engine, dataset_id)
+  assert data["temperature"].values.tolist() == [5.0, 5.0, 7.0, 7.0, 7.0]
+  dataset = await get_dataset(worker_engine, dataset_id)
+  assert (dataset.time_end, dataset.depth_max) == (datetime(2024, 3, 9, 16, tzinfo=UTC), 1.5)
+
+
+async def test_corrected_cast_is_written_in_place(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", cast_netcdf(tmp_path, START, [0.5, 1.0]))
+  bucket.put("b.nc", cast_netcdf(tmp_path, START + 86_400, [0.5, 1.0]))
+  dataset_id = await add_casts(worker_engine, bucket)
+  await sync(worker_engine, make_worker, dataset_id)
+
+  bucket.put("a.nc", cast_netcdf(tmp_path, START, [0.5, 1.0], value=9.0, comment="corrected"))
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  assert job.result is not None and job.result["write"] == "in_place"
+  assert (await read_data(worker_engine, dataset_id))["temperature"].values.tolist() == [9.0, 9.0, 5.0, 5.0]
+
+
+async def test_removing_a_cast_removes_its_samples(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", cast_netcdf(tmp_path, START, [0.5, 1.0]))
+  bucket.put("b.nc", cast_netcdf(tmp_path, START + 86_400, [0.2, 3.0, 4.0], value=6.0))
+  bucket.put("c.nc", cast_netcdf(tmp_path, START + 2 * 86_400, [0.5], value=7.0))
+  dataset_id = await add_casts(worker_engine, bucket)
+  await sync(worker_engine, make_worker, dataset_id)
+
+  bucket.remove("b.nc")
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  data = await read_data(worker_engine, dataset_id)
+  assert data["row_size"].values.tolist() == [2, 1]
+  assert data["temperature"].values.tolist() == [5.0, 5.0, 7.0]
+  dataset = await get_dataset(worker_engine, dataset_id)
+  assert (dataset.depth_min, dataset.depth_max) == (0.5, 1.0)  # the extents shrink
+
+
+async def test_new_profile_dataset_fails_on_one_bad_cast(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", cast_netcdf(tmp_path, START, [0.5, 1.0]))
+  bad = xr.Dataset({"Temp": ("time", [1.0], {"units": "degC"})}, coords={"time": ("time", [float(START)], {"units": UNIX_UNITS})})
+  bad.to_netcdf(tmp_path / "bad.nc")
+  bucket.put("bad.nc", (tmp_path / "bad.nc").read_bytes())
+  dataset_id = await add_casts(worker_engine, bucket)
+
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.failed
+  assert job.error is not None and job.error.startswith("Nothing was built: 1 of 2 files failed the checks")
+  assert (await get_dataset(worker_engine, dataset_id)).snapshot_id is None
 
 
 # the depths of a timeSeriesProfile

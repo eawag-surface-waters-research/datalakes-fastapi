@@ -23,6 +23,12 @@ from app.schemas.variables import VariableBase, VariableCommon
 SUPPORTED_FEATURE_TYPES = [FeatureType.time_series, FeatureType.time_series_profile]
 DEPTH_CF_NAME = "depth"  # the `cf_name` of the parameter that marks a profile's depth coordinate
 SAMPLE_DIM = "obs"  # the dimension of a cast's samples (https://cfconventions.org/Data/cf-conventions/cf-conventions-1.13/cf-conventions.html#_contiguous_ragged_array_representation_of_profiles)
+PROFILE_DIM = "profile"  # the dimension of a profile dataset's casts
+PROFILE_TIME = "profile_time"  # the cast's time
+LATITUDE = "latitude"
+LONGITUDE = "longitude"
+ROW_SIZE = "row_size"  # the number of the cast's samples
+CAST_ARRAYS = (PROFILE_TIME, LATITUDE, LONGITUDE, ROW_SIZE)
 
 
 @dataclass
@@ -141,6 +147,9 @@ def cast_depth_variable(variables: Sequence[VariableBase], depth_parameter_id: i
 
   if others := [variable.name for variable in variables if variable.dimensions != time.dimensions]:
     raise DataError(f"in a profile every variable is on the time variable's dimension ({time.dimensions[0]}), these aren't: {', '.join(others)}")
+
+  if taken := [variable.name for variable in variables if variable.name in CAST_ARRAYS]:
+    raise DataError(f"in a profile the names {', '.join(CAST_ARRAYS)} are kept for the casts' own values, rename: {', '.join(taken)}")
 
   coordinates = [variable for variable in variables if variable.role == VariableRole.coordinate]
   depths = [variable for variable in coordinates if depth_parameter_id is not None and variable.parameter_id == depth_parameter_id]
