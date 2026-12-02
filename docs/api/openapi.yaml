@@ -2767,7 +2767,7 @@ paths:
       operationId: listProfiles
       summary: List the casts of a profile dataset
       description: |
-        Lists the casts of a `profile` dataset, oldest first, with each cast's time, position and depth range. `data_url` fetches one cast from the data endpoint.
+        Lists the casts of a `profile` dataset, oldest first, with each cast's time, position and depth range.
 
         To find a single cast, send `nearest`, `before` or `after` instead of `start` and `end`. The list then has the one cast closest to a date, or the cast just before or after a given time. An empty list means there is no such cast (nothing before the first cast, nothing after the last).
 
@@ -2801,14 +2801,12 @@ paths:
                   depth_min: 0.5
                   depth_max: 305.0
                   levels: 610
-                  data_url: /datasets/512/data?start=2024-05-14T08:32:00Z&end=2024-05-14T08:32:00Z
                 - time: "2024-06-11T09:05:00Z"
                   latitude: 46.4526
                   longitude: 6.5891
                   depth_min: 0.5
                   depth_max: 302.5
                   levels: 605
-                  data_url: /datasets/512/data?start=2024-06-11T09:05:00Z&end=2024-06-11T09:05:00Z
         "304":
           $ref: "#/components/responses/NotModified"
         "400":
@@ -5215,11 +5213,12 @@ components:
     Profile:
       type: object
       description: One cast of a profile dataset.
-      required: [time, latitude, longitude, depth_min, depth_max, levels, data_url]
+      required: [time, latitude, longitude, depth_min, depth_max, levels]
       properties:
         time:
           type: string
           format: date-time
+          description: The cast's time, the time of its earliest sample.
         latitude:
           type: [number, "null"]
         longitude:
@@ -5230,11 +5229,7 @@ components:
           type: [number, "null"]
         levels:
           type: integer
-          description: Number of depths in the cast.
-        data_url:
-          type: string
-          format: uri-reference
-          description: The data endpoint's URL for this cast alone.
+          description: Number of samples in the cast, including those without a valid depth.
 
     ProfileList:
       type: array

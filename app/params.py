@@ -1,4 +1,5 @@
 import re
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from typing import Annotated
 
@@ -40,6 +41,32 @@ Expand = Annotated[
   ),
 ]
 
+ONLY_ONE_CAST = "Use only one of `nearest`, `before` and `after`, and not together with `start` and `end`."
+Nearest = Annotated[
+  str | None,
+  Query(
+    description="Only for profile datasets. Selects the one cast closest in time to this moment, before or after it. If two casts are "
+    "equally close, the earlier one is taken. A date (`2024-05-15`, meaning midnight UTC) or a full ISO 8601 timestamp. " + ONLY_ONE_CAST,
+    examples=["2024-05-15T12:00:00Z"],
+  ),
+]
+Before = Annotated[
+  str | None,
+  Query(
+    description="Only for profile datasets. Selects the closest cast strictly before this moment. To step back from a cast, send that "
+    "cast's `time`. " + ONLY_ONE_CAST,
+    examples=["2024-06-11T09:05:00Z"],
+  ),
+]
+After = Annotated[
+  str | None,
+  Query(
+    description="Only for profile datasets. Selects the closest cast strictly after this moment. To step forward from a cast, send that "
+    "cast's `time`. " + ONLY_ONE_CAST,
+    examples=["2024-05-14T08:32:00Z"],
+  ),
+]
+
 DATE: re.Pattern[str] = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -69,3 +96,28 @@ def parse_bbox(value: str) -> tuple[float, float, float, float]:
       400, "invalid_bbox", f"bbox ({value}) must be min_lon,min_lat,max_lon,max_lat, with longitudes within +-180 and latitudes within +-90"
     )
   return min_lon, min_lat, max_lon, max_lat
+
+
+@dataclass
+class CastSelection:
+  """Which casts of a profile dataset a request selects: a time range, or one cast by `nearest`, `before` or `after`."""
+
+  start: datetime | None = None
+  end: datetime | None = None
+  nearest: datetime | None = None
+  before: datetime | None = None
+  after: datetime | None = None
+
+
+def parse_cast_selection(start: str | None, end: str | None, nearest: str | None, before: str | None, after: str | None) -> CastSelection:
+  """
+  The casts a request selects. `nearest`, `before` and `after` can't be combined with each other or with `start` and `end`.
+  A date in `nearest`, `before` or `after` is midnight UTC.
+  """
+  single = {name: value for name, value in (("nearest", nearest), ("before", before), ("after", after)) if value is not None}
+  if len(single) > 1 or (single and (start is not None or end is not None)):
+    raise ApiError(400, "invalid_profile_selection", "nearest, before and after can't be combined with each other or with start and end")
+
+  start_time, end_time = parse_time_range(start, end)
+  times = {name: parse_time(value, name) for name, value in single.items()}
+  return CastSelection(start=start_time, end=end_time, **times)

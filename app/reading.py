@@ -16,6 +16,7 @@ import xarray as xr
 from zarr.abc.store import Store
 
 from app.depth_periods import DepthPeriod
+from app.file_reading import LATITUDE, LONGITUDE, PROFILE_TIME, ROW_SIZE
 
 MAX_CONCURRENT_READS = 4
 READ_POOL = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_READS, thread_name_prefix="data-read")  # thread pool for running CPU-bound read operations
@@ -123,6 +124,71 @@ def split_by_depths(data: Data, periods: list[DepthPeriod]) -> list[Data]:
     values = {name: array[first:last, columns] if array.ndim == 2 else array[first:last] for name, array in data.values.items()}
     parts.append(Data(times=data.times[first:last], depths=data.depths[columns], values=values))
   return parts
+
+
+@dataclass
+class Casts:
+  """The casts of a profile dataset"""
+
+  times: np.ndarray  # datetime64[ns] in UTC: each cast's earliest sample time
+  latitudes: np.ndarray  # NaN where unknown
+  longitudes: np.ndarray
+  sizes: np.ndarray  # the number of each cast's samples
+
+
+def read_casts(store: Store) -> Casts:
+  """Reads the casts of a profile dataset's store, without any of their samples."""
+  with xr.open_zarr(store, consolidated=False, chunks=None) as ds:
+    return Casts(
+      times=ds[PROFILE_TIME].values,
+      latitudes=ds[LATITUDE].values,
+      longitudes=ds[LONGITUDE].values,
+      sizes=ds[ROW_SIZE].values,
+    )
+
+
+def select_casts(
+  times: np.ndarray,
+  start: datetime | None = None,
+  end: datetime | None = None,
+  nearest: datetime | None = None,
+  before: datetime | None = None,
+  after: datetime | None = None,
+) -> slice:
+  """
+  The casts selected from the sorted cast `times`, as a slice of them:
+  - `nearest`: the cast closest in time. Of two equally close casts, the earlier one
+  - `before`: the latest cast strictly before the time
+  - `after`: the earliest cast strictly after the time
+  - otherwise: the casts from `start` to `end`, both included (`None` for no limit)
+
+  An empty slice if there is no such cast. Only one of `nearest`, `before` and `after` may be given, without `start` and `end`.
+  """
+  if nearest is not None:
+    if not len(times):
+      return slice(0, 0)
+
+    target = _datetime64(nearest)
+
+    right = int(np.searchsorted(times, target, side="left"))  # the first cast at or after the time
+    if right == len(times) or (right > 0 and target - times[right - 1] <= times[right] - target):
+      return slice(right - 1, right)  # the cast before is as close or closer
+
+    return slice(right, right + 1)
+
+  if before is not None:
+    index = int(np.searchsorted(times, _datetime64(before), side="left"))  # casts before this index are strictly before
+    return slice(index - 1, index) if index > 0 else slice(0, 0)
+
+  if after is not None:
+    index = int(np.searchsorted(times, _datetime64(after), side="right"))  # casts from this index on are strictly after
+    return slice(index, index + 1) if index < len(times) else slice(0, 0)
+
+  # the casts from `start` to `end`, both included
+  first = 0 if start is None else int(np.searchsorted(times, _datetime64(start), side="left"))
+  last = len(times) if end is None else int(np.searchsorted(times, _datetime64(end), side="right"))
+
+  return slice(first, max(first, last))
 
 
 def _datetime64(value: datetime | None) -> np.datetime64 | None:
