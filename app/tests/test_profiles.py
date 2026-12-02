@@ -1,3 +1,6 @@
+import csv
+import io
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -7,13 +10,14 @@ from sqlmodel import select
 
 from app.cast_store import write_casts
 from app.datastore import SourceFile
-from app.enums import DatasetKind, DatasetStatus, FeatureType, FileStatus
+from app.enums import DatasetKind, DatasetStatus, FeatureType, FileStatus, VariableRole
 from app.file_reading import read_cast
 from app.inspection import utc_datetime
-from app.models import Dataset, File
+from app.models import Dataset, File, Parameter, Variable
 from app.reading import select_casts
 from app.repos import BRANCH, open_or_create_repo
-from app.tests.test_file_reading import CAST_VARIABLES, cast_netcdf
+from app.schemas.variables import VariableBase
+from app.tests.test_file_reading import CAST_DEPTH, CAST_VARIABLES, cast_netcdf
 
 # the casts of the fixture: (time, depths, location)
 CASTS = [
@@ -23,6 +27,17 @@ CASTS = [
   (datetime(2024, 7, 9, 8, 50, 30, tzinfo=UTC), [0.5, 3.0], {"latitude": 46.5, "longitude": 6.6}),
 ]
 TIMES = ["2024-05-14T08:32:00Z", "2024-06-11T09:05:00Z", "2024-06-11T21:05:00Z", "2024-07-09T08:50:30Z"]
+QUALITY = VariableBase(name="temperature_qual", source_name="Temp_qual", role=VariableRole.flag, dimensions=["time"], flag_for="temperature")
+VARIABLES = [*CAST_VARIABLES, QUALITY]
+
+
+def cast_values(i: int) -> tuple[list[float], list[float], list[float]]:
+  """The sample times (seconds since 1970), temperatures and flags of cast `i`. The last cast's second sample has no time."""
+  time, depths, _ = CASTS[i]
+  times = [time.timestamp() + second for second in range(len(depths))]
+  if i == 3:
+    times[1] = np.nan
+  return times, list(np.linspace(10, 5, len(depths))), [float(sample % 2) for sample in range(len(depths))]  # every second sample is flagged
 
 
 @pytest.fixture
@@ -46,10 +61,10 @@ async def casts(session, filesystem, tmp_path) -> Dataset:
   sources = []
   for i, (time, depths, location) in enumerate(CASTS):
     path = tmp_path / f"cast_{i}.nc"
-    start = time.timestamp()
-    cast_netcdf(path, [start + second for second in range(len(depths))], depths, np.linspace(10, 5, len(depths)), attrs=location)
-    samples = read_cast(path, CAST_VARIABLES).samples
-    sources.append(SourceFile(path=path, time_start=time, time_end=utc_datetime(samples["time"].values.max())))
+    times, temps, flags = cast_values(i)
+    cast_netcdf(path, times, depths, temps, attrs=location, Temp_qual=("time", np.array(flags)))
+    samples = read_cast(path, VARIABLES).samples
+    sources.append(SourceFile(path=path, time_start=time, time_end=utc_datetime(np.nanmax(samples["time"].values))))
     session.add(
       File(
         dataset_id=dataset.id,
@@ -66,10 +81,17 @@ async def casts(session, filesystem, tmp_path) -> Dataset:
 
   repo = open_or_create_repo(dataset.id)
   writer = repo.writable_session(BRANCH)
-  written = write_casts(writer, sources, CAST_VARIABLES)
+  written = write_casts(writer, sources, VARIABLES)
   dataset.snapshot_id = writer.commit("build")
   dataset.time_start, dataset.time_end = written.time_start, written.time_end
   session.add(dataset)
+
+  depth = Parameter(name="Depth", cf_name="depth", unit="m")
+  session.add(depth)
+  await session.flush()
+  for variable in VARIABLES:
+    parameter_id = depth.id if variable is CAST_DEPTH else None
+    session.add(Variable(dataset_id=dataset.id, **variable.model_dump(exclude={"parameter_id"}), parameter_id=parameter_id))
   await session.commit()
   return dataset
 
@@ -285,3 +307,188 @@ def test_select_casts(selection, expected):
 def test_select_casts_without_casts(selection):
   times = np.array([], dtype="datetime64[ns]")
   assert len(times[select_casts(times, **selection)]) == 0
+
+
+# one cast from the data endpoint
+
+
+async def get_data(client, dataset_id: int, headers: dict | None = None, **params):
+  return await client.get(f"/datasets/{dataset_id}/data", params=params, headers=headers)
+
+
+def nulls(values) -> list:
+  return [None if value is None or (isinstance(value, float) and np.isnan(value)) else value for value in values]
+
+
+def expected_times(i: int) -> list[str | None]:
+  times, _, _ = cast_values(i)
+  return [None if np.isnan(time) else datetime.fromtimestamp(time, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z") for time in times]
+
+
+def values_of(body: dict) -> dict[str, list]:
+  return {name: entry["values"] for name, entry in [*body["coordinates"].items(), *body["variables"].items()]}
+
+
+async def test_latest_cast_without_a_selection(client, casts):
+  response = await get_data(client, casts.id)
+  assert response.status_code == 200, response.json()
+  body = response.json()
+  assert response.headers["etag"] == f'"{casts.id}-v{casts.version}"'
+  assert body["feature_type"] == "profile"
+  assert body["query"] == {
+    "variables": ["temperature", "temperature_qual"],
+    "nearest": None,
+    "before": None,
+    "after": None,
+    "depth_min": None,
+    "depth_max": None,
+    "mask": False,
+  }
+  assert body["profile"] == {"time": TIMES[3], "latitude": 46.5, "longitude": 6.6, "depth_min": 0.5, "depth_max": 3.0, "levels": 2}
+  assert body["coordinates"] == {
+    "time": {"unit": "UTC", "dimensions": ["obs"], "values": [TIMES[3].replace("Z", ".000Z"), None]},  # the second sample has no time
+    "depth": {"unit": "m", "dimensions": ["obs"], "values": [0.5, 3.0]},
+    "pressure": {"unit": "dbar", "dimensions": ["obs"], "values": [0.5 * 1.01, 3.0 * 1.01]},
+  }
+  assert body["variables"]["temperature"] == {"parameter": None, "unit": "degC", "dimensions": ["obs"], "flag_for": None, "values": [10.0, 5.0]}
+  assert body["variables"]["temperature_qual"]["flag_for"] == "temperature"
+
+
+@pytest.mark.parametrize("i", range(len(CASTS)))
+async def test_each_cast_has_the_samples_of_its_file(client, casts, i):
+  body = (await get_data(client, casts.id, nearest=TIMES[i])).json()
+  _, depths, location = CASTS[i]
+  _, temps, flags = cast_values(i)
+  assert body["profile"]["time"] == TIMES[i]
+  assert (body["profile"]["latitude"], body["profile"]["longitude"]) == (location.get("latitude"), location.get("longitude"))
+  assert values_of(body) == {
+    "time": expected_times(i),
+    "depth": nulls(depths),
+    "pressure": nulls([depth * 1.01 for depth in depths]),
+    "temperature": temps,
+    "temperature_qual": flags,
+  }
+
+
+@pytest.mark.parametrize(
+  ("params", "expected"),
+  [
+    ({"nearest": "2024-06-11T15:05:00Z"}, TIMES[1]),  # a tie: the earlier cast
+    ({"nearest": "2025-01-01"}, TIMES[3]),
+    ({"before": TIMES[2]}, TIMES[1]),
+    ({"after": TIMES[2]}, TIMES[3]),
+    ({"after": "2024-01-01"}, TIMES[0]),
+  ],
+)
+async def test_selects_one_cast(client, casts, params, expected):
+  body = (await get_data(client, casts.id, **params)).json()
+  assert body["profile"]["time"] == expected
+  key, value = next(iter(params.items()))
+  assert body["query"][key] == (value if "T" in value else value + "T00:00:00Z")
+
+
+async def test_stepping_through_the_casts_with_the_data_endpoint(client, casts):
+  seen, response = [], await get_data(client, casts.id, after="2000-01-01")
+  while response.status_code == 200:
+    seen.append(response.json()["profile"]["time"])
+    response = await get_data(client, casts.id, after=seen[-1])
+  assert seen == TIMES
+  assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+  ("params", "detail"),
+  [
+    ({"before": TIMES[0]}, "has no cast before 2024-05-14T08:32:00Z"),
+    ({"after": TIMES[3]}, "has no cast after 2024-07-09T08:50:30Z"),
+  ],
+)
+async def test_no_cast_before_the_first_or_after_the_last(client, casts, params, detail):
+  response = await get_data(client, casts.id, **params)
+  assert response.status_code == 404
+  assert response.json() == {"detail": f"Dataset {casts.id} {detail}", "code": "no_cast"}
+
+
+@pytest.mark.parametrize(
+  "params",
+  [{"start": "2024-01-01"}, {"end": "2024-12-31"}, {"start": "2024-01-01", "nearest": TIMES[0]}, {"nearest": TIMES[0], "after": TIMES[1]}],
+)
+async def test_one_cast_only(client, casts, params):
+  response = await get_data(client, casts.id, **params)
+  assert response.status_code == 400
+  assert response.json()["code"] == "invalid_profile_selection"
+
+
+async def test_depth_range_keeps_the_samples_in_it_in_their_order(client, casts):
+  # cast 1 goes down to 2.0 m and up again to 1.0 m; its first sample has no depth
+  body = (await get_data(client, casts.id, nearest=TIMES[1], depth_max=1.0)).json()
+  assert values_of(body) == {
+    "time": [expected_times(1)[1], expected_times(1)[3]],
+    "depth": [0.6, 1.0],
+    "pressure": [0.606, 1.01],
+    "temperature": [cast_values(1)[1][1], cast_values(1)[1][3]],
+    "temperature_qual": [1.0, 1.0],
+  }
+  assert body["profile"]["levels"] == 4  # the whole cast
+
+  body = (await get_data(client, casts.id, nearest=TIMES[1], depth_min=5)).json()
+  assert all(values == [] for values in values_of(body).values())
+
+
+async def test_mask_replaces_flagged_values_with_null(client, casts):
+  body = (await get_data(client, casts.id, nearest=TIMES[0], variables="temperature", mask="true")).json()
+  assert body["variables"]["temperature"]["values"] == [10.0, None, 5.0]
+  assert list(body["variables"]) == ["temperature"]  # the flag was read, but not asked for
+
+
+async def test_variables_and_coordinates(client, casts):
+  body = (await get_data(client, casts.id, variables="temperature_qual")).json()
+  assert list(body["variables"]) == ["temperature_qual"]
+  assert list(body["coordinates"]) == ["time", "depth", "pressure"]  # always returned
+
+  response = await get_data(client, casts.id, variables="salinity")
+  assert response.status_code == 400
+  assert response.json()["code"] == "unknown_variable"
+
+
+async def test_binary_cast_has_the_values_of_the_json(client, casts):
+  json_body = (await get_data(client, casts.id, nearest=TIMES[3])).json()
+  content = (await get_data(client, casts.id, nearest=TIMES[3], format="binary")).content
+  length = int.from_bytes(content[:4], "little")
+  header = json.loads(content[4 : 4 + length])
+  assert header["profile"] == json_body["profile"]
+
+  def array(entry: dict) -> np.ndarray:
+    values = entry["values"]
+    return np.frombuffer(content, dtype=values["dtype"], count=int(np.prod(values["shape"])), offset=4 + length + values["offset"])
+
+  time = array(header["coordinates"]["time"])
+  assert time[0] == datetime(2024, 7, 9, 8, 50, 30, tzinfo=UTC).timestamp() * 1000
+  assert np.isnan(time[1])  # a sample without a time
+  assert array(header["coordinates"]["depth"]).tolist() == [0.5, 3.0]
+  assert array(header["variables"]["temperature"]).tolist() == [10.0, 5.0]
+
+
+async def test_csv_has_a_row_per_sample(client, casts):
+  response = await get_data(client, casts.id, nearest=TIMES[1], format="csv", variables="temperature")
+  assert response.status_code == 200
+  assert response.headers["content-type"].startswith("text/csv")
+  rows = list(csv.reader(io.StringIO(response.text)))
+  assert rows[0] == ["time", "depth", "pressure", "temperature"]
+  assert rows[1] == [expected_times(1)[0], "", "", "10.0"]  # the first sample has no depth
+  assert len(rows) == 5
+
+
+async def test_other_feature_types_cant_select_a_cast(client, session, casts):
+  dataset = await add_dataset(
+    session, feature_type=FeatureType.time_series, snapshot_id=casts.snapshot_id, time_start=casts.time_start, time_end=casts.time_end
+  )
+  response = await get_data(client, dataset.id, nearest=TIMES[0])
+  assert response.status_code == 400
+  assert response.json()["code"] == "not_profile_dataset"
+
+
+async def test_unchanged_cast_answers_304(client, casts):
+  etag = f'"{casts.id}-v{casts.version}"'
+  response = await get_data(client, casts.id, headers={"If-None-Match": etag}, nearest=TIMES[0])
+  assert response.status_code == 304

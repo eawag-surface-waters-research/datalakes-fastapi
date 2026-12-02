@@ -14,8 +14,13 @@ class DataQuery(SQLModel):
   """The query as it was answered, with defaults filled in."""
 
   variables: list[str]
-  start: datetime | None = Field(description="Start of the time range. The dataset's first time if `start` wasn't given.")
-  end: datetime | None = Field(description="End of the time range. The dataset's last time if `end` wasn't given.")
+  start: datetime | None = Field(
+    default=None, description="Start of the time range. The dataset's first time if `start` wasn't given. Not for profiles."
+  )
+  end: datetime | None = Field(default=None, description="End of the time range. The dataset's last time if `end` wasn't given. Not for profiles.")
+  nearest: datetime | None = Field(default=None, description="Profiles only: `nearest` as given, `null` if it wasn't.")
+  before: datetime | None = Field(default=None, description="Profiles only: `before` as given, `null` if it wasn't.")
+  after: datetime | None = Field(default=None, description="Profiles only: `after` as given, `null` if it wasn't.")
   depth_min: float | None
   depth_max: float | None
   mask: bool
@@ -53,14 +58,18 @@ class DataResponse(SQLModel):
   """
   A dataset's values, described by themselves. Coordinates and variables are keyed by name.
   A `timeSeries` has `coordinates` and `variables`. A `timeSeriesProfile` has `blocks` instead, one per period of constant depths.
+  A `profile` has one cast: `profile`, and `coordinates` and `variables` on its samples.
   """
 
   dataset_id: int
   version: int = Field(description="The dataset's version. Also sent as the `ETag` header.")
   feature_type: FeatureType
   query: DataQuery
-  coordinates: dict[str, DataCoordinate] | None = Field(default=None, description="`timeSeries` only.")
-  variables: dict[str, DataVariable] | None = Field(default=None, description="`timeSeries` only.")
+  profile: ProfileRead | None = Field(default=None, description="`profile` only: the cast")
+  coordinates: dict[str, DataCoordinate] | None = Field(
+    default=None, description="`timeSeries` and `profile` only. For a profile, every coordinate is on the cast's samples, `obs`."
+  )
+  variables: dict[str, DataVariable] | None = Field(default=None, description="`timeSeries` and `profile` only.")
   blocks: list[DataBlock] | None = Field(
     default=None,
     description="`timeSeriesProfile` only: one block per period of constant depths that the time range touches, in time order. "
@@ -78,3 +87,6 @@ class ProfileRead(SQLModel):
   depth_min: float | None = Field(description="Shallowest valid depth of the cast.", schema_extra={"examples": [0.5]})
   depth_max: float | None = Field(description="Deepest valid depth of the cast.", schema_extra={"examples": [305.0]})
   levels: int = Field(description="Number of samples in the cast.", schema_extra={"examples": [610]})
+
+
+DataResponse.model_rebuild()  # rebuild the model to ensure that the nested models are properly initialized

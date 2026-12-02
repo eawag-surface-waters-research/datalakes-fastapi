@@ -279,15 +279,6 @@ async def test_dataset_without_data(client, session):
   assert response.json() == {"detail": f"Dataset {unbuilt.id} has no data yet. Sync it first.", "code": "no_data"}
 
 
-async def test_profiles_not_yet(client, session):
-  dataset = await add_dataset(
-    session, feature_type=FeatureType.profile, time_start=datetime(2024, 1, 1, tzinfo=UTC), time_end=datetime(2024, 2, 1, tzinfo=UTC)
-  )
-  response = await get_data(client, dataset.id)
-  assert response.status_code == 501
-  assert response.json()["code"] == "not_implemented"
-
-
 async def test_etag_is_the_version(client, session, time_series):
   dataset = time_series.dataset
   response = await get_data(client, dataset.id, variables="temperature")

@@ -14,17 +14,16 @@ from app.database import SessionDep
 from app.depth_periods import DepthPeriod, FileDepths, depth_periods
 from app.enums import DataFormat, DatasetKind, FeatureType, FileStatus, VariableRole
 from app.errors import ApiError, ErrorResponse, not_found
-from app.file_reading import depth_variable
+from app.file_reading import DEPTH_CF_NAME, SAMPLE_DIM, DataError, cast_depth_variable, depth_variable
+from app.inspection import utc_datetime
 from app.models import Dataset, File, Parameter, Variable
 from app.openapi import PUBLIC_TAG
-from app.params import parse_time_range
-from app.reading import Data, in_read_pool, mask_flagged, read_data, split_by_depths
+from app.params import After, Before, Nearest, parse_cast_selection, parse_time_range
+from app.reading import CastData, Data, in_read_pool, mask_flagged, read_cast_data, read_data, select_samples, split_by_depths
 from app.repos import snapshot_store
 from app.schemas.data import DataResponse
 
 router = APIRouter(tags=["Data"])
-
-SUPPORTED_FEATURE_TYPES = [FeatureType.time_series, FeatureType.time_series_profile]
 
 TEMPERATURE_METADATA = {"parameter": "Water temperature", "unit": "degC", "dimensions": ["time", "depth"], "flag_for": None}
 TIME_SERIES_PROFILE_EXAMPLE = {
@@ -78,6 +77,30 @@ TIME_SERIES_EXAMPLE = {
   },
 }
 
+PROFILE_EXAMPLE = {
+  "dataset_id": 512,
+  "version": 3,
+  "feature_type": "profile",
+  "query": {
+    "variables": ["temperature"],
+    "nearest": "2024-05-15T00:00:00Z",
+    "before": None,
+    "after": None,
+    "depth_min": None,
+    "depth_max": 1.5,
+    "mask": False,
+  },
+  "profile": {"time": "2024-05-14T08:32:00Z", "latitude": 46.4525, "longitude": 6.589, "depth_min": 0.5, "depth_max": 305.0, "levels": 6104},
+  "coordinates": {
+    "time": {"unit": "UTC", "dimensions": ["obs"], "values": ["2024-05-14T08:32:00.000Z", "2024-05-14T08:32:00.250Z", "2024-05-14T08:32:00.500Z"]},
+    "depth": {"unit": "m", "dimensions": ["obs"], "values": [0.5, 1.0, 1.5]},
+    "pressure": {"unit": "dbar", "dimensions": ["obs"], "values": [0.51, 1.01, 1.52]},
+  },
+  "variables": {
+    "temperature": {"parameter": "Water temperature", "unit": "degC", "dimensions": ["obs"], "flag_for": None, "values": [12.4, 12.3, 12.1]},
+  },
+}
+
 TIME_SERIES_CSV_EXAMPLE = """time,air_temperature,wind_speed
 2024-10-30T09:00:00.000Z,10.8,2.9
 2024-10-30T09:10:00.000Z,11.0,
@@ -121,7 +144,7 @@ Mask = Annotated[
 ]
 Format = Annotated[
   DataFormat,
-  Query(description="`json`, `binary` or `csv`. `csv` is only for `timeSeries` datasets."),
+  Query(description="`json`, `binary` or `csv`. `csv` is only for `timeSeries` and `profile` datasets."),
 ]
 IfNoneMatch = Annotated[
   str | None,
@@ -147,6 +170,7 @@ IfNoneMatch = Annotated[
               "summary": "A thermistor chain (timeSeriesProfile), 0–1.5 m, with a sensor added",
               "value": TIME_SERIES_PROFILE_EXAMPLE,
             },
+            "profile": {"summary": "The CTD cast closest to 2024-05-15 (profile), 0–1.5 m", "value": PROFILE_EXAMPLE},
           }
         },
         "text/csv": {"schema": {"type": "string"}, "example": TIME_SERIES_CSV_EXAMPLE},
@@ -156,10 +180,13 @@ IfNoneMatch = Annotated[
     400: {
       "model": ErrorResponse,
       "description": "The request makes no sense for this dataset, e.g. `start` is after `end`, a variable it doesn't have, "
-      "a depth range for a dataset without depth, or `format=csv` for a dataset that isn't a `timeSeries`.",
+      "a depth range for a dataset without depth, `format=csv` for a `timeSeriesProfile`, `nearest`, `before` or `after` for a dataset that "
+      "isn't a `profile`, or `start` and `end` for one that is.",
     },
-    404: {"model": ErrorResponse, "description": "The dataset doesn't exist, has no data yet, or is a link dataset."},
-    501: {"model": ErrorResponse, "description": "`profile` datasets can't be read yet."},
+    404: {
+      "model": ErrorResponse,
+      "description": "The dataset doesn't exist, has no data yet, or is a link dataset. For a profile dataset, no cast before or after the given time.",
+    },
   },
 )
 async def get_data(
@@ -170,6 +197,9 @@ async def get_data(
   end: DataEnd = None,
   depth_min: DepthMin = None,
   depth_max: DepthMax = None,
+  nearest: Nearest = None,
+  before: Before = None,
+  after: After = None,
   mask: Mask = False,
   format: Format = DataFormat.json,
   if_none_match: IfNoneMatch = None,
@@ -184,7 +214,8 @@ async def get_data(
     `blocks`: one per period of constant depths that the time range touches, in time order. Each block has `coordinates` and
     `variables` like a `timeSeries` response, with the time steps of its period and only its depths within `depth_min` and
     `depth_max`.
-  - `profile` datasets can't be read yet (501).
+  - `profile`: one cast. Without `nearest`, `before` or `after`, the latest cast. `nearest` selects the cast closest to a
+    time, `before` and `after` the closest cast strictly before or after it. `start` and `end` can't be used.
 
   A time range without data returns empty arrays (no blocks for a `timeSeriesProfile`). Missing values are `null`.
 
@@ -200,9 +231,9 @@ async def get_data(
   Times are `float64` milliseconds since 1970-01-01 UTC, depths `float64`, and all variables `float32`, with
   NaN for missing values.
 
-  **CSV format** (`format=csv`, media type `text/csv`): one row per time, with a column for the time and one for each variable,
-  named after it. Units aren't in the CSV: they're in the JSON. Times are as in the JSON, and a missing value is an empty field.
-  Only for `timeSeries` datasets: other feature types have variables on more than one dimension (400 with code `format_not_supported`).
+  **CSV format** (`format=csv`, media type `text/csv`): one row per time (or per sample of a cast), with a column for each coordinate
+  and each variable, named after it. Units aren't in the CSV: they're in the JSON. Times are as in the JSON, and a missing value is
+  an empty field. Only for `timeSeries` and `profile` datasets.
 
   - **Drafts:** their data can be read like any other.
   - **Link datasets** have no data here (404 with code `link_dataset`). Their data is at their `external_url`.
@@ -214,15 +245,21 @@ async def get_data(
     raise not_found("Dataset", dataset_id)
   if dataset.kind == DatasetKind.link:
     raise ApiError(404, "link_dataset", f"Dataset {dataset_id} is a link dataset. Its data is at {dataset.external_url}")
-  if dataset.feature_type not in SUPPORTED_FEATURE_TYPES:
-    raise ApiError(501, "not_implemented", f"Data of {dataset.feature_type} datasets can't be read yet")
   if dataset.snapshot_id is None or dataset.time_start is None or dataset.time_end is None:
     raise ApiError(404, "no_data", f"Dataset {dataset_id} has no data yet. Sync it first.")
+  if dataset.feature_type == FeatureType.profile:
+    return await cast_data(session, dataset, variables, start, end, nearest, before, after, depth_min, depth_max, mask, format, if_none_match)
+  if nearest is not None or before is not None or after is not None:
+    raise ApiError(
+      400,
+      "not_profile_dataset",
+      f"Dataset {dataset_id} is a {dataset.feature_type} dataset and has no casts, so nearest, before and after can't be used",
+    )
   if format == DataFormat.csv and dataset.feature_type != FeatureType.time_series:
     raise ApiError(
       400,
       "format_not_supported",
-      f"Dataset {dataset_id} is a {dataset.feature_type} dataset. CSV is only for timeSeries datasets.",
+      f"Dataset {dataset_id} is a {dataset.feature_type} dataset. CSV is only for timeSeries and profile datasets.",
     )
 
   start_time, end_time = parse_time_range(start, end)
@@ -281,6 +318,147 @@ async def get_data(
   read = (dataset_id, dataset.snapshot_id, time_variable.name, names, start_time, end_time, depth, depth_min, depth_max)
   content = await in_read_pool(read_body, format, body, section, periods, flag_names, *read)
   return Response(content=content, media_type=MEDIA_TYPES[format], headers={"ETag": etag})
+
+
+async def cast_data(
+  session: SessionDep,
+  dataset: Dataset,
+  variables: str | None,
+  start: str | None,
+  end: str | None,
+  nearest: str | None,
+  before: str | None,
+  after: str | None,
+  depth_min: float | None,
+  depth_max: float | None,
+  mask: bool,
+  format: DataFormat,
+  if_none_match: str | None,
+) -> Response:
+  """
+  The data endpoint for a profile dataset: one cast, selected by `nearest`, `before` or `after`, or the latest cast without them.
+  Every coordinate and variable is on the cast's samples, `SAMPLE_DIM`.
+  """
+  assert dataset.id is not None and dataset.snapshot_id is not None
+  dataset_id = dataset.id
+  if start is not None or end is not None:
+    raise ApiError(
+      400,
+      "invalid_profile_selection",
+      f"Dataset {dataset_id} is a profile dataset and returns one cast: select it with nearest, before or after, not start and end",
+    )
+  selection = parse_cast_selection(None, None, nearest, before, after)
+  single = {name: value for name, value in (("nearest", selection.nearest), ("before", selection.before), ("after", selection.after)) if value}
+
+  dataset_variables = list((await session.exec(select(Variable).where(Variable.dataset_id == dataset_id).order_by(col(Variable.id)))).all())
+  try:
+    depth = cast_depth_variable(dataset_variables, await depth_parameter_id(session))
+  except DataError as error:
+    raise ApiError(409, "invalid_variables", f"Dataset {dataset_id}'s variables don't fit a profile: {error}") from None
+
+  check_depth_range(dataset_id, depth, depth_min, depth_max)
+  coordinates = [variable for variable in dataset_variables if variable.role in (VariableRole.time, VariableRole.coordinate)]
+  selected = select_variables(dataset_id, [variable for variable in dataset_variables if variable not in coordinates], variables)
+
+  etag = f'"{dataset_id}-v{dataset.version}"'
+  if etag_matches(if_none_match, etag):
+    return Response(status_code=304, headers={"ETag": etag})
+
+  flags = flag_variables(selected, dataset_variables) if mask else {}
+  names = [variable.name for variable in [*coordinates, *selected]] + [flag.name for flag_list in flags.values() for flag in flag_list]
+
+  cast = await in_read_pool(read_cast_data, snapshot_store(dataset_id, dataset.snapshot_id), list(dict.fromkeys(names)), single or None)
+  if cast is None:
+    which = next(iter(single.items()), None)
+    detail = f"Dataset {dataset_id} has no cast {which[0]} {iso_time(which[1])}" if which else f"Dataset {dataset_id} has no casts"
+    raise ApiError(404, "no_cast", detail)
+
+  cast_time = utc_datetime(cast.time)
+  depth_range = (await cast_depths(session, dataset_id, [cast_time])).get(cast_time, (None, None))
+  parameters = await parameter_names(session, [*coordinates, *selected])
+  body = {
+    "dataset_id": dataset_id,
+    "version": dataset.version,
+    "feature_type": dataset.feature_type,
+    "query": {
+      "variables": [variable.name for variable in selected],
+      "nearest": iso_time(selection.nearest) if selection.nearest else None,
+      "before": iso_time(selection.before) if selection.before else None,
+      "after": iso_time(selection.after) if selection.after else None,
+      "depth_min": depth_min,
+      "depth_max": depth_max,
+      "mask": mask,
+    },
+    "profile": {
+      "time": iso_time(cast_time),
+      "latitude": cast.latitude if np.isfinite(cast.latitude) else None,
+      "longitude": cast.longitude if np.isfinite(cast.longitude) else None,
+      "depth_min": depth_range[0],
+      "depth_max": depth_range[1],
+      "levels": cast.size,
+    },
+    "coordinates": {
+      variable.name: {"unit": "UTC" if variable.role == VariableRole.time else variable.unit, "dimensions": [SAMPLE_DIM], "values": None}
+      for variable in coordinates
+    },
+    "variables": {
+      variable.name: {"parameter": parameter, "unit": variable.unit, "dimensions": [SAMPLE_DIM], "flag_for": variable.flag_for, "values": None}
+      for variable, parameter in zip(selected, parameters[len(coordinates) :], strict=True)
+    },
+  }
+
+  time_name = next(variable.name for variable in coordinates if variable.role == VariableRole.time)
+  content = await in_read_pool(cast_body, format, body, cast, flags, depth.name, depth_min, depth_max, time_name)
+  return Response(content=content, media_type=MEDIA_TYPES[format], headers={"ETag": etag})
+
+
+def cast_body(
+  format: DataFormat,
+  body: dict[str, Any],
+  cast: CastData,
+  flags: dict[str, list[Variable]],
+  depth_name: str,
+  depth_min: float | None,
+  depth_max: float | None,
+  time_name: str,
+) -> bytes:
+  """Puts the cast's values into the body in the right format."""
+  select_samples(cast, depth_name, depth_min, depth_max)
+  if flags:
+    mask_flagged(cast.values, {name: [flag.name for flag in flag_list] for name, flag_list in flags.items()})
+  for section in ("coordinates", "variables"):
+    for name, entry in body[section].items():
+      entry["values"] = cast.values[name]
+
+  if format == DataFormat.binary:
+    return binary_body(body, time_name)
+  if format == DataFormat.csv:
+    return csv_body(body, time_name)
+  return json_body(body)
+
+
+async def depth_parameter_id(session: SessionDep) -> int | None:
+  """The id of the parameter that marks a profile's depth coordinate"""
+  return (await session.exec(select(Parameter.id).where(Parameter.cf_name == DEPTH_CF_NAME).order_by(col(Parameter.id)))).first()
+
+
+async def cast_depths(session: SessionDep, dataset_id: int, times: list[datetime]) -> dict[datetime, tuple[float | None, float | None]]:
+  """
+  The depth range of each cast at `times` (sorted), from the file index.
+  """
+  if not times:
+    return {}
+  query = (
+    select(File.time_start, File.depth_min, File.depth_max)
+    .where(
+      File.dataset_id == dataset_id,
+      File.status == FileStatus.ok,
+      col(File.time_start) >= times[0],
+      col(File.time_start) <= times[-1],
+    )
+    .order_by(col(File.path))
+  )
+  return {time_start: (depth_min, depth_max) for time_start, depth_min, depth_max in (await session.exec(query)).all() if time_start is not None}
 
 
 def has_depth(variable: Variable, depth: Variable | None) -> bool:
@@ -384,7 +562,7 @@ def read_body(
   depth_name = depth.name if depth else None
   data = read_data(snapshot_store(dataset_id, snapshot_id), time_name, names, start, end, depth_name, depth_min, depth_max)
   if flags:
-    mask_flagged(data, flags)
+    mask_flagged(data.values, flags)
     data.values = {name: data.values[name] for name in section["variables"]}  # remove the flags that were read but aren't returned
   if periods is None:
     body |= fill(section, data, time_name, depth_name)
@@ -429,7 +607,10 @@ def binary_body(body: dict[str, Any], time_name: str) -> bytes:
       if name == time_name:
         # time is milliseconds since 1970-01-01 UTC as float64. "<f8" ensures little-endian float64
         coordinate["unit"] = "milliseconds since 1970-01-01T00:00:00Z"
-        arrays.append((coordinate, coordinate["values"].astype("datetime64[ms]").astype("int64").astype("<f8")))
+        times = coordinate["values"].astype("datetime64[ms]")
+        milliseconds = times.astype("int64").astype("<f8")
+        milliseconds[np.isnat(times)] = np.nan  # a profile's samples may have no time
+        arrays.append((coordinate, milliseconds))
       else:
         arrays.append((coordinate, coordinate["values"].astype("<f8")))  # depth, float64
 
@@ -456,10 +637,14 @@ def binary_body(body: dict[str, Any], time_name: str) -> bytes:
 
 
 def csv_body(body: dict[str, Any], time_name: str) -> bytes:
-  """A header row, then one row per time: the time and each variable's value, empty where it's missing. Only for a timeSeries."""
-  names = [time_name, *body["variables"]]
-  # json_values has `None` for missing values, which the csv module writes as an empty field
-  columns = [iso_times(body["coordinates"][time_name]["values"])] + [json_values(variable["values"]) for variable in body["variables"].values()]
+  """
+  A header row, then one row per time step (timeSeries) or sample (profile): each coordinate's and each variable's value, empty
+  where it's missing.
+  """
+  entries = {**body["coordinates"], **body["variables"]}
+  names = list(entries)
+  # json_values and iso_times have `None` for missing values, which the csv module writes as an empty field
+  columns = [iso_times(entry["values"]) if name == time_name else json_values(entry["values"]) for name, entry in entries.items()]
 
   out = io.StringIO()
   writer = csv.writer(out, lineterminator="\n")
@@ -472,9 +657,12 @@ def iso_time(value: datetime) -> str:
   return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
-def iso_times(times: np.ndarray) -> list[str]:
-  """Times as ISO 8601 strings in UTC, always in milliseconds, e.g. `2024-03-01T00:10:00.000Z`. Finer parts of a time are cut off."""
-  return [time + "Z" for time in np.datetime_as_string(times, unit="ms").tolist()]
+def iso_times(times: np.ndarray) -> list[str | None]:
+  """
+  Times as ISO 8601 strings in UTC, always in milliseconds, e.g. `2024-03-01T00:10:00.000Z`. Finer parts of a time are cut off.
+  `None` for a missing time (NaT).
+  """
+  return [None if time == "NaT" else time + "Z" for time in np.datetime_as_string(times, unit="ms").tolist()]
 
 
 def json_values(values: np.ndarray) -> list[Any]:

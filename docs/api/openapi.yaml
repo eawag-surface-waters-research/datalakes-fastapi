@@ -2565,13 +2565,13 @@ paths:
 
         - `timeSeries`: variables have the dimension `time`.
         - `timeSeriesProfile`: variables have the dimensions `time` and `depth`. The depths can change over time (a thermistor chain with more sensors, say), so instead of `coordinates` and `variables`, the response has `blocks`: one per period of constant depths that the time range touches, in time order. Each block has `coordinates` and `variables` like a `timeSeries` response, with the time steps of its period and only its depths within `depth_min` and `depth_max`. Periods next to each other with the same depths in that range are one block. Where files with other depths overlap in time, the one that starts later decides the depths.
-        - `profile`: every cast in the time range. Casts have their own depths, so variables have the dimensions `profile` and `level`. `depth` is a coordinate on both, and shorter casts are padded with `null`. List the casts with `GET /datasets/{dataset_id}/profiles`.
+        - `profile`: one cast, never several. The response has the cast's time, position, depth range and number of samples in `profile`, as `GET /datasets/{dataset_id}/profiles` lists them, and every coordinate (time, depth, and others such as pressure) and variable on the cast's samples, `obs`, in the order of its file: a cast may go down and up again. A sample may have no time or depth (`null`). `depth_min` and `depth_max` keep only the samples whose depth is in the range, in their order. List the casts with `GET /datasets/{dataset_id}/profiles`.
 
-        **One cast:** for a profile dataset, `nearest`, `before` or `after` returns a single cast instead of a time range: the cast closest to a date, or the one just before or after a given time. These parameters can't be combined with each other or with `start` and `end` (400).
+        **Which cast:** for a profile dataset, `nearest` returns the cast closest to a time, and `before` or `after` the closest cast strictly before or after it, so a cast's `time` steps to its neighbour (404 with code `no_cast` past the first or last cast). Without them, the latest cast. They can't be combined with each other, and a profile dataset can't take `start` and `end` (400 with code `invalid_profile_selection`). Other feature types can't take them (400 with code `not_profile_dataset`).
 
         **Flags**: values are returned as stored. Flag variables are returned when they're requested, like any variable. With `mask=true`, values flagged as bad are replaced by `null`: those where one of the variable's flags isn't 0, even if the flags aren't requested. A missing flag keeps the value, and the flags themselves are never masked. Issues never mask values: they're listed at `GET /datasets/{dataset_id}/issues`.
 
-        **Formats:** JSON by default. `format=csv` returns one row per time, with a column per variable named after it, and an empty field for a missing value. It's only for `timeSeries` datasets, as the other feature types have variables on more than one dimension (400). `format=binary` is for clients that plot a lot of data, such as the website: the same document as a JSON header, followed by the values as little-endian typed arrays (times as `float64` milliseconds since 1970-01-01 UTC, depths `float64`, variables `float32` with NaN for missing values). The body is the header's length (`uint32`), the header (padded with spaces to a multiple of 8 bytes), then the arrays, each at a multiple of 8 bytes. In the header, each `values` is replaced by `{dtype, shape, offset}`, the offset counted from the end of the header.
+        **Formats:** JSON by default. `format=csv` returns one row per time (or per sample of a cast), with a column per coordinate and variable named after it, and an empty field for a missing value. It's only for `timeSeries` and `profile` datasets, as a `timeSeriesProfile` has variables on two dimensions (400). `format=binary` is for clients that plot a lot of data, such as the website: the same document as a JSON header, followed by the values as little-endian typed arrays (times as `float64` milliseconds since 1970-01-01 UTC, depths `float64`, variables `float32` with NaN for missing values). The body is the header's length (`uint32`), the header (padded with spaces to a multiple of 8 bytes), then the arrays, each at a multiple of 8 bytes. In the header, each `values` is replaced by `{dtype, shape, offset}`, the offset counted from the end of the header.
 
         **Size:** responses above about a certain size are refused with 413, pointing to `POST /exports` with the same query. A time range without data returns empty arrays.
 
@@ -2610,8 +2610,6 @@ paths:
                   $ref: "#/components/examples/TimeSeriesProfileData"
                 profile:
                   $ref: "#/components/examples/ProfileData"
-                nearest_cast:
-                  $ref: "#/components/examples/NearestProfileData"
             text/csv:
               schema:
                 type: string
@@ -5018,7 +5016,7 @@ components:
     DataQuery:
       type: object
       description: The query as it was answered, with defaults filled in.
-      required: [variables, start, end, depth_min, depth_max, mask]
+      required: [variables, depth_min, depth_max, mask]
       properties:
         variables:
           type: array
@@ -5027,9 +5025,23 @@ components:
         start:
           type: [string, "null"]
           format: date-time
+          description: Not for profiles.
         end:
           type: [string, "null"]
           format: date-time
+          description: Not for profiles.
+        nearest:
+          type: [string, "null"]
+          format: date-time
+          description: "Profiles only: `nearest` as given, `null` if it wasn't."
+        before:
+          type: [string, "null"]
+          format: date-time
+          description: "Profiles only: `before` as given, `null` if it wasn't."
+        after:
+          type: [string, "null"]
+          format: date-time
+          description: "Profiles only: `after` as given, `null` if it wasn't."
         depth_min:
           type: [number, "null"]
         depth_max:
@@ -5048,7 +5060,7 @@ components:
           examples: [m]
         dimensions:
           type: array
-          description: The dimensions the coordinate runs along. Usually just itself, but for profile datasets depth runs along `profile` and `level`.
+          description: The dimensions the coordinate runs along. Usually just itself, but in a profile dataset's cast every coordinate runs along its samples, `obs`.
           items:
             type: string
           examples: [[depth]]
@@ -5116,7 +5128,7 @@ components:
       type: object
       description: |
         A dataset's values, described by themselves. Coordinates and variables are keyed by name.
-        A `timeSeries` or `profile` has `coordinates` and `variables`. A `timeSeriesProfile` has `blocks` instead, one per period of constant depths.
+        A `timeSeries` has `coordinates` and `variables`. A `profile` has one cast: `profile`, and `coordinates` and `variables` on its samples. A `timeSeriesProfile` has `blocks` instead, one per period of constant depths.
       required: [dataset_id, version, feature_type, query]
       properties:
         dataset_id:
@@ -5130,6 +5142,9 @@ components:
           $ref: "#/components/schemas/FeatureTypeName"
         query:
           $ref: "#/components/schemas/DataQuery"
+        profile:
+          description: "`profile` only: the cast, as `GET /datasets/{dataset_id}/profiles` lists it."
+          $ref: "#/components/schemas/Profile"
         coordinates:
           type: object
           description: "`timeSeries` and `profile` only."
@@ -6474,78 +6489,45 @@ components:
                 values: [[6.2, 6.0, 5.9]]
 
     ProfileData:
-      summary: CTD casts (profile), padded with null
+      summary: The CTD cast closest to 2024-05-15 (profile, nearest=2024-05-15), 0–1.5 m
       value:
         dataset_id: 512
         version: 3
         feature_type: profile
         query:
           variables: [temperature]
-          start: "2024-05-01T00:00:00Z"
-          end: "2024-06-30T23:59:59Z"
-          depth_min: 0
+          nearest: "2024-05-15T00:00:00Z"
+          before: null
+          after: null
+          depth_min: null
           depth_max: 1.5
           mask: false
+        profile:
+          time: "2024-05-14T08:32:00Z"
+          latitude: 46.4525
+          longitude: 6.589
+          depth_min: 0.5
+          depth_max: 305.0
+          levels: 6104
         coordinates:
           time:
             unit: UTC
-            dimensions: [profile]
-            values: ["2024-05-14T08:32:00.000Z", "2024-06-11T09:05:00.000Z"]
-          latitude:
-            unit: degrees_north
-            dimensions: [profile]
-            values: [46.4525, 46.4526]
-          longitude:
-            unit: degrees_east
-            dimensions: [profile]
-            values: [6.5890, 6.5891]
+            dimensions: [obs]
+            values: ["2024-05-14T08:32:00.000Z", "2024-05-14T08:32:00.250Z", "2024-05-14T08:32:00.500Z"]
           depth:
             unit: m
-            dimensions: [profile, level]
-            values: [[0.5, 1.0, 1.5], [0.6, 1.1, null]]
+            dimensions: [obs]
+            values: [0.5, 1.0, 1.5]
+          pressure:
+            unit: dbar
+            dimensions: [obs]
+            values: [0.51, 1.01, 1.52]
         variables:
           temperature:
             parameter: Water temperature
             unit: degC
-            dimensions: [profile, level]
-            values: [[12.4, 12.3, 12.1], [18.9, 18.7, null]]
-
-    NearestProfileData:
-      summary: The cast closest to 2024-06-01 (nearest=2024-06-01), as a single cast
-      value:
-        dataset_id: 512
-        version: 3
-        feature_type: profile
-        query:
-          variables: [temperature]
-          start: "2024-05-14T08:32:00Z"
-          end: "2024-05-14T08:32:00Z"
-          depth_min: null
-          depth_max: null
-          mask: false
-        coordinates:
-          time:
-            unit: UTC
-            dimensions: [profile]
-            values: ["2024-05-14T08:32:00.000Z"]
-          latitude:
-            unit: degrees_north
-            dimensions: [profile]
-            values: [46.4525]
-          longitude:
-            unit: degrees_east
-            dimensions: [profile]
-            values: [6.5890]
-          depth:
-            unit: m
-            dimensions: [profile, level]
-            values: [[0.5, 1.0, 1.5]]
-        variables:
-          temperature:
-            parameter: Water temperature
-            unit: degC
-            dimensions: [profile, level]
-            values: [[12.4, 12.3, 12.1]]
+            dimensions: [obs]
+            values: [12.4, 12.3, 12.1]
 
     FiveYearExportRequest:
       summary: Five years of temperature as NetCDF

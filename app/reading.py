@@ -16,7 +16,7 @@ import xarray as xr
 from zarr.abc.store import Store
 
 from app.depth_periods import DepthPeriod
-from app.file_reading import LATITUDE, LONGITUDE, PROFILE_TIME, ROW_SIZE
+from app.file_reading import LATITUDE, LONGITUDE, PROFILE_TIME, ROW_SIZE, SAMPLE_DIM
 
 MAX_CONCURRENT_READS = 4
 READ_POOL = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_READS, thread_name_prefix="data-read")  # thread pool for running CPU-bound read operations
@@ -77,21 +77,21 @@ def read_data(
   return Data(times=times[time_range], depths=depths, values=values)
 
 
-def mask_flagged(data: Data, flags: dict[str, list[str]]) -> None:
+def mask_flagged(values_of: dict[str, np.ndarray], flags: dict[str, list[str]]) -> None:
   """
   Replaces the values flagged as bad with NaN. `flags` maps a data variable to the names of its flag variables.
   A value is bad where any of its flags isn't 0.
   A flag with other dimensions than its values is ignored.
   """
   for name, flag_names in flags.items():
-    values = data.values[name]
+    values = values_of[name]
     bad = np.zeros(values.shape, dtype=bool)
     for flag_name in flag_names:
-      flag = data.values[flag_name]
+      flag = values_of[flag_name]
       if flag.shape != values.shape:
         continue
       bad |= ~np.isnan(flag) & (flag != 0)
-    data.values[name] = np.where(bad, np.nan, values)
+    values_of[name] = np.where(bad, np.nan, values)
 
 
 def split_by_depths(data: Data, periods: list[DepthPeriod]) -> list[Data]:
@@ -189,6 +189,66 @@ def select_casts(
   last = len(times) if end is None else int(np.searchsorted(times, _datetime64(end), side="right"))
 
   return slice(first, max(first, last))
+
+
+@dataclass
+class CastData:
+  """One cast of a profile dataset with the values of some of its variables, on its samples in the file's order."""
+
+  index: int  # the cast's position among the dataset's casts
+  time: np.datetime64  # the cast's time, its earliest sample time
+  latitude: float  # NaN where unknown
+  longitude: float
+  size: int  # the number of the cast's samples
+  values: dict[str, np.ndarray]  # variable name -> its values on the samples, NaN where missing (NaT for times)
+
+
+def read_cast_data(store: Store, names: list[str], selection: dict[str, datetime | None] | None) -> CastData | None:
+  """
+  Reads one cast of a profile dataset: the values of the variables `names`.
+  Without a `selection`, the latest cast is read.
+  `None` if there is no such cast.
+  """
+  with xr.open_zarr(store, consolidated=False, chunks=None) as ds:
+    times, sizes = ds[PROFILE_TIME].values, ds[ROW_SIZE].values
+    selected = select_casts(times, **selection) if selection else slice(max(len(times) - 1, 0), len(times))
+
+    if selected.stop - selected.start != 1:
+      # no or more than one cast selected
+      return None
+
+    index = selected.start
+    offset, size = int(sizes[:index].sum()), int(sizes[index])  # the first sample of the cast and its number of samples
+    samples = slice(offset, offset + size)
+
+    values = {}
+    for name in names:
+      if name in ds:
+        values[name] = ds[name].isel({SAMPLE_DIM: samples}).values
+
+    return CastData(
+      index=index,
+      time=times[index],
+      latitude=float(ds[LATITUDE].values[index]),
+      longitude=float(ds[LONGITUDE].values[index]),
+      size=size,
+      values=values,
+    )
+
+
+def select_samples(cast: CastData, depth_name: str, depth_min: float | None, depth_max: float | None) -> None:
+  """Keeps only the samples whose depth is between `depth_min` and `depth_max` (both included). Samples without a depth are left out."""
+  if depth_min is None and depth_max is None:
+    return
+
+  depths = cast.values[depth_name]
+  keep = np.isfinite(depths)
+  if depth_min is not None:
+    keep &= depths >= depth_min
+  if depth_max is not None:
+    keep &= depths <= depth_max
+
+  cast.values = {name: values[keep] for name, values in cast.values.items()}
 
 
 def _datetime64(value: datetime | None) -> np.datetime64 | None:

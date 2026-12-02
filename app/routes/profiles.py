@@ -1,20 +1,18 @@
 from dataclasses import asdict
-from datetime import datetime
 
 import numpy as np
 from fastapi import APIRouter, Response
-from sqlmodel import col, select
 
 from app.database import SessionDep
-from app.enums import DatasetKind, FeatureType, FileStatus
+from app.enums import DatasetKind, FeatureType
 from app.errors import ApiError, ErrorResponse, not_found
 from app.inspection import utc_datetime
-from app.models import Dataset, File
+from app.models import Dataset
 from app.openapi import PUBLIC_TAG
 from app.params import After, Before, End, Nearest, Start, parse_cast_selection
 from app.reading import in_read_pool, read_casts, select_casts
 from app.repos import snapshot_store
-from app.routes.data import IfNoneMatch, etag_matches
+from app.routes.data import IfNoneMatch, cast_depths, etag_matches
 from app.schemas.data import ProfileRead
 
 router = APIRouter(tags=["Data"])
@@ -112,28 +110,6 @@ async def list_profiles(
     )
     for time, latitude, longitude, size in zip(times, casts.latitudes[selected], casts.longitudes[selected], casts.sizes[selected], strict=True)
   ]
-
-
-async def cast_depths(session: SessionDep, dataset_id: int, times: list[datetime]) -> dict[datetime, tuple[float | None, float | None]]:
-  """
-  The depth range of each cast read from the file index.
-  """
-  if not times:
-    return {}
-
-  query = (
-    select(File.time_start, File.depth_min, File.depth_max)
-    .where(
-      File.dataset_id == dataset_id,
-      File.status == FileStatus.ok,
-      col(File.time_start) >= times[0],
-      col(File.time_start) <= times[-1],
-    )
-    .order_by(col(File.path))
-  )
-  casts = (await session.exec(query)).all()
-
-  return {time_start: (depth_min, depth_max) for time_start, depth_min, depth_max in casts if time_start is not None}
 
 
 def _number(value: float) -> float | None:
