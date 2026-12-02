@@ -18,7 +18,7 @@ from app.file_reading import depth_variable
 from app.models import Dataset, File, Parameter, Variable
 from app.openapi import PUBLIC_TAG
 from app.params import parse_time_range
-from app.reading import Data, in_read_pool, read_data, split_by_depths
+from app.reading import Data, in_read_pool, mask_flagged, read_data, split_by_depths
 from app.repos import snapshot_store
 from app.schemas.data import DataResponse
 
@@ -115,6 +115,10 @@ DepthMax = Annotated[
   float | None,
   Query(ge=0, description="Deepest depth to return, in metres, inclusive. Only for datasets with depth.", examples=[10]),
 ]
+Mask = Annotated[
+  bool,
+  Query(description="Replace the values flagged as bad with `null`."),
+]
 Format = Annotated[
   DataFormat,
   Query(description="`json`, `binary` or `csv`. `csv` is only for `timeSeries` datasets."),
@@ -166,6 +170,7 @@ async def get_data(
   end: DataEnd = None,
   depth_min: DepthMin = None,
   depth_max: DepthMax = None,
+  mask: Mask = False,
   format: Format = DataFormat.json,
   if_none_match: IfNoneMatch = None,
 ):
@@ -182,6 +187,8 @@ async def get_data(
   - `profile` datasets can't be read yet (501).
 
   A time range without data returns empty arrays (no blocks for a `timeSeriesProfile`). Missing values are `null`.
+
+  **Masking:** With `mask=true`, the values flagged as bad are replaced by `null`. A non-zero flag means bad.
 
   **Binary format** (`format=binary`, media type `application/vnd.datalakes.data`): the same document, but each `values` is replaced
   by where its values are, `{"dtype": "float32", "shape": [51240, 48], "offset": 409920}`, also inside the blocks. The body is:
@@ -243,7 +250,7 @@ async def get_data(
       "end": iso_time(answered_end),
       "depth_min": depth_min,
       "depth_max": depth_max,
-      "mask": False,
+      "mask": mask,
     },
   }
 
@@ -264,15 +271,30 @@ async def get_data(
     section["coordinates"][depth.name] = {"unit": depth.unit, "dimensions": [depth.name], "values": None}
   periods = None if depth is None else await load_depth_periods(session, dataset_id, start_time, end_time)
 
+  # with `mask`, the flags of the selected data variables need to be read too
+  flags = flag_variables(selected, dataset_variables) if mask else {}
+  to_read = [*selected, *(flag for flag_list in flags.values() for flag in flag_list)]
+
   # reading and writing the data both take long for large responses, so both run in the read pool
-  names = {variable.name: has_depth(variable, depth) for variable in selected}
+  names = {variable.name: has_depth(variable, depth) for variable in to_read}
+  flag_names = {name: [flag.name for flag in flag_list] for name, flag_list in flags.items()}
   read = (dataset_id, dataset.snapshot_id, time_variable.name, names, start_time, end_time, depth, depth_min, depth_max)
-  content = await in_read_pool(read_body, format, body, section, periods, *read)
+  content = await in_read_pool(read_body, format, body, section, periods, flag_names, *read)
   return Response(content=content, media_type=MEDIA_TYPES[format], headers={"ETag": etag})
 
 
 def has_depth(variable: Variable, depth: Variable | None) -> bool:
   return depth is not None and depth.name in variable.dimensions
+
+
+def flag_variables(selected: list[Variable], dataset_variables: list[Variable]) -> dict[str, list[Variable]]:
+  """The flag variables of each selected data variable that has any."""
+  data_names = {variable.name for variable in selected if variable.role == VariableRole.data}
+  flags: dict[str, list[Variable]] = {}
+  for variable in dataset_variables:
+    if variable.role == VariableRole.flag and variable.flag_for in data_names:
+      flags.setdefault(variable.flag_for, []).append(variable)
+  return flags
 
 
 def check_depth_range(dataset_id: int, depth: Variable | None, depth_min: float | None, depth_max: float | None) -> None:
@@ -343,6 +365,7 @@ def read_body(
   body: dict[str, Any],
   section: dict[str, Any],
   periods: list[DepthPeriod] | None,
+  flags: dict[str, list[str]],
   dataset_id: int,
   snapshot_id: str,
   time_name: str,
@@ -356,9 +379,13 @@ def read_body(
   """
   Reads the values of the variables from the dataset's snapshot, puts them into the body, and returns it in the format.
   Without depth `periods` (a timeSeries), the data is one part at the top of the body. With them, it's split into `blocks`.
+  With `flags` (data variable -> its flag variables), the flagged values are masked first.
   """
   depth_name = depth.name if depth else None
   data = read_data(snapshot_store(dataset_id, snapshot_id), time_name, names, start, end, depth_name, depth_min, depth_max)
+  if flags:
+    mask_flagged(data, flags)
+    data.values = {name: data.values[name] for name in section["variables"]}  # remove the flags that were read but aren't returned
   if periods is None:
     body |= fill(section, data, time_name, depth_name)
   else:

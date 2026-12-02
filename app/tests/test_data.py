@@ -338,13 +338,19 @@ ALL_DEPTHS = [0.5, 1.0, 1.5, 2.0, 3.0]
 
 
 def profile_netcdf(path: Path, start: int, steps: int, depths: list[float], rng: np.random.Generator, depth_first: bool = False) -> Path:
-  """A thermistor chain file with a value every 10 minutes at each depth, and a surface temperature. Some temperatures are missing."""
+  """
+  A thermistor chain file with a value every 10 minutes at each depth, and a surface temperature. Some temperatures are missing.
+  The temperatures have a flag for each value: 0, 1, 2 or missing.
+  """
   temp = rng.normal(8, 3, (steps, len(depths)))
   temp[rng.random(temp.shape) < 0.1] = np.nan
-  dims, values = (("depth", "time"), temp.T) if depth_first else (("time", "depth"), temp)
+  flags = np.random.default_rng(start)  # its own generator, so that the other values don't change
+  temp_qual = flags.choice([0.0, 0.0, 0.0, 1.0, 2.0, np.nan], temp.shape)
+  dims, values, qual = (("depth", "time"), temp.T, temp_qual.T) if depth_first else (("time", "depth"), temp, temp_qual)
   ds = xr.Dataset(
     {
       "temp": (dims, values, {"units": "degC"}),
+      "temp_qual": (dims, qual),
       "surfacetemp": ("time", rng.normal(9, 3, steps), {"units": "degC"}),
     },
     coords={
@@ -372,6 +378,9 @@ async def thermistor_chain(session, filesystem, tmp_path) -> TimeSeries:
     "depth": await add_variable(session, dataset, "depth", "depth", VariableRole.coordinate, unit="m", dimensions=["depth"]),
     "temperature": await add_variable(session, dataset, "temperature", "temp", VariableRole.data, unit="degC", dimensions=["time", "depth"]),
     "surface_temperature": await add_variable(session, dataset, "surface_temperature", "surfacetemp", VariableRole.data, unit="degC"),
+    "temperature_qual": await add_variable(
+      session, dataset, "temperature_qual", "temp_qual", VariableRole.flag, dimensions=["time", "depth"], flag_for="temperature"
+    ),
   }
   await build(session, dataset, list(variables.values()), [a, b], FeatureType.time_series_profile, ALL_DEPTHS)
 
@@ -438,6 +447,7 @@ async def test_profile_shape(client, thermistor_chain):
     assert {name: (variable["dimensions"], variable["unit"]) for name, variable in block["variables"].items()} == {
       "temperature": (["time", "depth"], "degC"),
       "surface_temperature": (["time"], "degC"),
+      "temperature_qual": (["time", "depth"], None),
     }
   assert np.array(second["variables"]["temperature"]["values"], dtype="float64").shape == (144, len(DEPTHS_2))
 
@@ -507,6 +517,65 @@ async def test_invalid_depth_ranges(client, time_series, thermistor_chain):
   assert response.json()["code"] == "validation_error"
 
 
+# masking
+
+
+def masked(values: xr.DataArray, *flags: xr.DataArray) -> xr.DataArray:
+  """The values with NaN where any of the flags isn't 0. A missing flag keeps the value."""
+  bad = xr.zeros_like(values, dtype=bool)
+  for flag in flags:
+    bad = bad | (flag.notnull() & (flag != 0))
+  return values.where(~bad)
+
+
+async def test_mask_replaces_flagged_values_with_null(client, time_series):
+  source = time_series.source
+  response = await get_data(client, time_series.dataset.id, mask=True)
+  assert response.status_code == 200
+  body = response.json()
+  assert body["query"]["mask"] is True
+  expected = masked(source.temp, source.temp_qual)
+  assert (expected.isnull() & source.temp.notnull()).any()  # some values are masked
+  assert body["variables"]["temperature"]["values"] == nulls(expected.values)
+
+  # a variable without flags, and the flag itself, are as stored
+  assert body["variables"]["wind_speed"]["values"] == nulls(source.ws.values)
+  assert body["variables"]["temperature_qual"]["values"] == nulls(source.temp_qual.values)
+
+
+async def test_mask_without_requesting_the_flag(client, time_series):
+  source = time_series.source
+  response = await get_data(client, time_series.dataset.id, mask=True, variables="temperature")
+  assert response.status_code == 200
+  body = response.json()
+  assert (list(body["variables"]), body["query"]["variables"]) == (["temperature"], ["temperature"])
+  assert body["variables"]["temperature"]["values"] == nulls(masked(source.temp, source.temp_qual).values)
+
+
+async def test_a_flag_added_since_the_build_masks_nothing(client, session, time_series):
+  """Until the next build writes a new flag, it's missing, and a missing flag keeps the values."""
+  await add_variable(session, time_series.dataset, "wind_speed_qual", "ws_qual", VariableRole.flag, flag_for="wind_speed")
+  response = await get_data(client, time_series.dataset.id, mask=True, variables="wind_speed,wind_speed_qual")
+  assert response.status_code == 200
+  body = response.json()
+  assert body["variables"]["wind_speed"]["values"] == nulls(time_series.source.ws.values)
+  assert set(body["variables"]["wind_speed_qual"]["values"]) == {None}
+
+
+async def test_mask_profile(client, thermistor_chain):
+  """The flag masks single values, at the depths of each block."""
+  source = thermistor_chain.source
+  response = await get_data(client, thermistor_chain.dataset.id, mask=True, variables="temperature,surface_temperature")
+  assert response.status_code == 200
+  expected = masked(source.temp, source.temp_qual).transpose("time", "depth")
+  first, second = blocks(response.json())
+  for block, rows, depths in [(first, slice(0, 288), DEPTHS_1), (second, slice(288, None), DEPTHS_2)]:
+    assert list(block["variables"]) == ["temperature", "surface_temperature"]
+    assert block["variables"]["temperature"]["values"] == nulls(expected.isel(time=rows).sel(depth=depths).values)
+    assert block["variables"]["surface_temperature"]["values"] == nulls(source.surfacetemp.isel(time=rows).values)
+  assert (expected.isnull() & source.temp.notnull()).any()  # some values are masked
+
+
 # the binary format
 
 
@@ -538,16 +607,18 @@ def as_json(values: np.ndarray) -> list:
   return nulls(values.astype("float64"))
 
 
-async def test_binary_time_series_has_the_values_of_the_json(client, time_series):
-  await check_binary_matches_json(client, time_series.dataset, sections_expected=1)
+@pytest.mark.parametrize("mask", [False, True])
+async def test_binary_time_series_has_the_values_of_the_json(client, time_series, mask):
+  await check_binary_matches_json(client, time_series.dataset, sections_expected=1, mask=mask)
 
 
-async def test_binary_profile_has_the_values_of_the_json(client, thermistor_chain):
-  await check_binary_matches_json(client, thermistor_chain.dataset, sections_expected=2)  # the window spans the change of depths
+@pytest.mark.parametrize("mask", [False, True])
+async def test_binary_profile_has_the_values_of_the_json(client, thermistor_chain, mask):
+  await check_binary_matches_json(client, thermistor_chain.dataset, sections_expected=2, mask=mask)  # the window spans the change of depths
 
 
-async def check_binary_matches_json(client, dataset: Dataset, sections_expected: int) -> None:
-  params = {"start": "2023-12-31T23:00:00Z", "end": "2024-01-03T01:00:00Z"}
+async def check_binary_matches_json(client, dataset: Dataset, sections_expected: int, mask: bool) -> None:
+  params = {"start": "2023-12-31T23:00:00Z", "end": "2024-01-03T01:00:00Z", "mask": mask}
   json_body = (await get_data(client, dataset.id, **params)).json()
   response = await get_data(client, dataset.id, format="binary", **params)
   assert response.status_code == 200
@@ -589,8 +660,9 @@ async def test_binary_without_data(client, thermistor_chain):
 # the CSV format
 
 
-async def test_csv_has_the_values_of_the_json(client, time_series):
-  params = {"start": "2023-12-31T23:00:00Z", "end": "2024-01-03T01:00:00Z"}
+@pytest.mark.parametrize("mask", [False, True])
+async def test_csv_has_the_values_of_the_json(client, time_series, mask):
+  params = {"start": "2023-12-31T23:00:00Z", "end": "2024-01-03T01:00:00Z", "mask": mask}
   json_body = (await get_data(client, time_series.dataset.id, **params)).json()
   response = await get_data(client, time_series.dataset.id, format="csv", **params)
   assert response.status_code == 200

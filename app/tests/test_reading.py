@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 import numpy as np
 
 from app.depth_periods import DepthPeriod
-from app.reading import Data, split_by_depths
+from app.reading import Data, mask_flagged, split_by_depths
 
 DEPTHS = np.array([0.5, 1.0, 1.5, 2.0])  # the requested depths of the dataset's depth axis
 
@@ -68,3 +68,22 @@ def test_only_neighbouring_periods_are_joined():
   periods = [DepthPeriod(at(0), (0.5,)), DepthPeriod(at(1), (1.0,)), DepthPeriod(at(2), (0.5,))]
   parts = split_by_depths(data(hours(0, 1, 2)), periods)
   assert [part.depths.tolist() for part in parts] == [[0.5], [1.0], [0.5]]
+
+
+def test_mask_flagged_masks_every_flag_value_but_0():
+  """A value is bad where its flag isn't 0, whatever the value. A missing flag keeps the value."""
+  values = {"temperature": np.array([1.0, 2.0, 3.0, 4.0, 5.0]), "temperature_qual": np.array([0.0, 1.0, 2.0, -1.0, np.nan])}
+  data = Data(times=hours(0, 1, 2, 3, 4), depths=None, values=values)
+  mask_flagged(data, {"temperature": ["temperature_qual"]})
+  assert np.array_equal(data.values["temperature"], [1.0, np.nan, np.nan, np.nan, 5.0], equal_nan=True)
+  assert np.array_equal(data.values["temperature_qual"], [0.0, 1.0, 2.0, -1.0, np.nan], equal_nan=True)  # the flag stays as it is
+
+
+def test_mask_flagged_combines_flags_and_ignores_a_flag_of_another_shape():
+  temperature = np.arange(8, dtype="float64").reshape(2, 4)
+  first, second = np.zeros((2, 4)), np.zeros((2, 4))
+  first[0, 1], second[1, 3] = 1, 1
+  on_time = np.array([1.0, 1.0])  # on time alone, for values on time and depth: ignored
+  data = Data(times=hours(0, 1), depths=DEPTHS, values={"temperature": temperature, "first": first, "second": second, "on_time": on_time})
+  mask_flagged(data, {"temperature": ["first", "second", "on_time"]})
+  assert np.array_equal(data.values["temperature"], [[0, np.nan, 2, 3], [4, 5, 6, np.nan]], equal_nan=True)

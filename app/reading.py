@@ -76,6 +76,23 @@ def read_data(
   return Data(times=times[time_range], depths=depths, values=values)
 
 
+def mask_flagged(data: Data, flags: dict[str, list[str]]) -> None:
+  """
+  Replaces the values flagged as bad with NaN. `flags` maps a data variable to the names of its flag variables.
+  A value is bad where any of its flags isn't 0.
+  A flag with other dimensions than its values is ignored.
+  """
+  for name, flag_names in flags.items():
+    values = data.values[name]
+    bad = np.zeros(values.shape, dtype=bool)
+    for flag_name in flag_names:
+      flag = data.values[flag_name]
+      if flag.shape != values.shape:
+        continue
+      bad |= ~np.isnan(flag) & (flag != 0)
+    data.values[name] = np.where(bad, np.nan, values)
+
+
 def split_by_depths(data: Data, periods: list[DepthPeriod]) -> list[Data]:
   """
   Splits a `timeSeriesProfile`'s data into one part per period of constant depths, each with only the depths of its period.
