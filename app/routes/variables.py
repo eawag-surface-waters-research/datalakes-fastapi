@@ -106,13 +106,13 @@ def invalid_variable(variable: VariableBase, detail: str) -> ApiError:
 def check_variables(dataset_id: int, variables: list[VariableBase]) -> None:
   """
   Checks a dataset's variables as a whole, as they will be stored: each name is used once, each dimension names a time or coordinate variable,
-  and each flag variable names a data variable in `flag_for`.
+  and each flag variable names a data variable in `flag_for` and has its dimensions, so that it can mask it.
   """
   for name, count in Counter(v.name for v in variables).items():
     if count > 1:
       raise ApiError(422, "validation_error", f"Variable name '{name}' is used more than once")
   axes = {v.name for v in variables if v.role in AXIS_ROLES}
-  data = {v.name for v in variables if v.role == VariableRole.data}
+  data = {v.name: v for v in variables if v.role == VariableRole.data}
 
   for variable in variables:
     for dimension, count in Counter(variable.dimensions).items():
@@ -126,6 +126,9 @@ def check_variables(dataset_id: int, variables: list[VariableBase]) -> None:
         raise invalid_variable(variable, "a flag variable needs flag_for, the name of the data variable it flags")
       if variable.flag_for not in data:
         raise invalid_variable(variable, f"flag_for '{variable.flag_for}' is not a data variable of dataset {dataset_id}")
+      flagged = data[variable.flag_for]
+      if set(variable.dimensions) != set(flagged.dimensions):
+        raise invalid_variable(variable, f"a flag needs the dimensions of the variable it flags: {flagged.name} has {', '.join(flagged.dimensions)}")
     elif variable.flag_for is not None:
       raise invalid_variable(variable, "only flag variables can have flag_for")
 
@@ -258,7 +261,7 @@ async def set_variables(
   The list is checked as a whole:
   - each `name` is used once, and so is each `legacy_axis`,
   - each of the `dimensions` names a `time` or `coordinate` variable of the list (a coordinate can name itself),
-  - a `flag` variable names a `data` variable of the list in `flag_for`,
+  - a `flag` variable names a `data` variable of the list in `flag_for`, and has the same `dimensions` as it,
   - `parameter_id` exists in the parameters vocabulary.
 
   Variables are matched to the stored ones by `name`. A stored variable with the same name is updated and keeps its `id`,
@@ -386,7 +389,8 @@ async def create_variable(
   - `role`: `time` or `coordinate` for the axes the data runs along, `data` for measured values, `flag` for quality flags.
   - `dimensions`: the names of the `time` and `coordinate` variables it runs along, in the order of the data. They must exist already, except
     that a coordinate can name itself: `depth` has `["depth"]`. So add the time and coordinates first.
-  - `flag_for`: for a `flag` variable, the name of an existing `data` variable it flags. Other roles have no `flag_for`.
+  - `flag_for`: for a `flag` variable, the name of an existing `data` variable it flags. The flag has the same `dimensions` as that
+    variable. Other roles have no `flag_for`.
 
   `legacy_axis` is the variable's axis in the old API (e.g. `z1`), so that old links keep working. It's optional and unique within the dataset, and can't be changed once the variable exists.
 

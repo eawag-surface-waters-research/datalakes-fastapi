@@ -212,6 +212,10 @@ async def test_set_variables_while_a_job_is_in_progress(client, session, status)
     ([TIME, DEPTH, with_fields(TEMPERATURE_FLAG, flag_for="oxygen")], "temperature_qual: flag_for 'oxygen' is not a data variable of dataset {id}"),
     ([TIME, DEPTH, with_fields(TEMPERATURE_FLAG, flag_for="depth")], "temperature_qual: flag_for 'depth' is not a data variable of dataset {id}"),
     ([TIME, with_fields(DEPTH, flag_for="time")], "depth: only flag variables can have flag_for"),
+    (
+      [TIME, DEPTH, TEMPERATURE, with_fields(TEMPERATURE_FLAG, dimensions=["time"])],
+      "temperature_qual: a flag needs the dimensions of the variable it flags: temperature has time, depth",
+    ),
     ([with_fields(TIME, name="Time")], "1.name: String should match pattern '^[a-z][a-z0-9_]*$'"),
     ([with_fields(TIME, dimensions=[])], "1.dimensions: List should have at least 1 item after validation, not 0"),
     ([with_fields(TIME, role="axis")], "1.role: Input should be 'time', 'coordinate', 'data' or 'flag'"),
@@ -225,6 +229,7 @@ async def test_set_variables_while_a_job_is_in_progress(client, session, status)
     "flag_for_unknown_variable",
     "flag_for_a_coordinate",
     "flag_for_on_a_coordinate",
+    "flag_with_other_dimensions",
     "invalid_name",
     "no_dimensions",
     "unknown_role",
@@ -320,6 +325,10 @@ async def test_add_variable_with_a_coordinate_of_another_dataset(client, session
     (with_fields(TEMPERATURE_FLAG, flag_for="oxygen"), "temperature_qual: flag_for 'oxygen' is not a data variable of dataset {id}"),
     (with_fields(TEMPERATURE_FLAG, flag_for=None), "temperature_qual: a flag variable needs flag_for, the name of the data variable it flags"),
     (with_fields(TEMPERATURE, name="oxygen", flag_for="temperature"), "oxygen: only flag variables can have flag_for"),
+    (
+      with_fields(TEMPERATURE_FLAG, dimensions=["time"]),
+      "temperature_qual: a flag needs the dimensions of the variable it flags: temperature has time, depth",
+    ),
   ],
 )
 async def test_add_variable_with_invalid_flag_for(client, session, variable, detail):
@@ -506,12 +515,21 @@ async def test_rename_to_a_taken_name(client, session):
     ("depth", {"name": "z", "dimensions": ["depth"]}, "z: dimension 'depth' is not a time or coordinate variable of dataset {id}"),
     ("depth", {"role": "data"}, "depth: dimension 'depth' is not a time or coordinate variable of dataset {id}"),
     ("temperature_qual", {"flag_for": None}, "temperature_qual: a flag variable needs flag_for, the name of the data variable it flags"),
+    (
+      "temperature_qual",
+      {"dimensions": ["time"]},
+      "temperature_qual: a flag needs the dimensions of the variable it flags: temperature has time, depth",
+    ),
+    # the flag is checked when the variable it flags changes too
+    ("temperature", {"dimensions": ["time"]}, "temperature_qual: a flag needs the dimensions of the variable it flags: temperature has time"),
   ],
   ids=[
     "unknown_dimension",
     "rename_with_old_dimension",
     "coordinate_to_data_with_itself_as_dimension",
     "flag_without_flag_for",
+    "flag_with_other_dimensions",
+    "flagged_variable_with_other_dimensions",
   ],
 )
 async def test_update_variable_invalid(client, session, variable, changes, detail):

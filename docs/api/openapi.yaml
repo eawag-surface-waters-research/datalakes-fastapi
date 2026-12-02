@@ -602,7 +602,7 @@ paths:
         The list is checked as a whole:
         - each `name` is used once, and so is each `legacy_axis`,
         - each of the `dimensions` names a `time` or `coordinate` variable of the list (a coordinate can name itself),
-        - a `flag` variable names a `data` variable of the list in `flag_for`,
+        - a `flag` variable names a `data` variable of the list in `flag_for`, and has the same `dimensions` as it,
         - `parameter_id` exists in the `parameters` vocabulary.
 
         Variables are matched to the stored ones by `name`. A stored variable with the same name is updated and keeps its `id`, a new name adds a variable, and a stored variable whose name isn't in the list is removed. An empty list removes all variables.
@@ -711,7 +711,7 @@ paths:
         A variable is described by what it is:
         - `role`: `time` or `coordinate` for the axes the data runs along, `data` for measured values, `flag` for quality flags.
         - `dimensions`: the names of the `time` and `coordinate` variables it runs along, in the order of the data. They must exist already, except that a coordinate can name itself: `depth` has `["depth"]`. So add the time and coordinates first.
-        - `flag_for`: for a `flag` variable, the name of an existing `data` variable it flags. Other roles have no `flag_for`.
+        - `flag_for`: for a `flag` variable, the name of an existing `data` variable it flags. The flag has the same `dimensions` as that variable. Other roles have no `flag_for`.
 
         `legacy_axis` is the variable's axis in the old system (e.g. `z1`), so that old links keep working. It's optional and unique within the dataset, and can't be changed once the variable exists.
 
@@ -2565,7 +2565,7 @@ paths:
 
         **One cast:** for a profile dataset, `nearest`, `before` or `after` returns a single cast instead of a time range: the cast closest to a date, or the one just before or after a given time. These parameters can't be combined with each other or with `start` and `end` (400).
 
-        **Flags**: values are returned as stored. Flag variables are returned when they're requested, like any variable. With `mask=true`, values flagged as bad are replaced by `null`. Issues never mask values: they're listed at `GET /datasets/{dataset_id}/issues`.
+        **Flags**: values are returned as stored. Flag variables are returned when they're requested, like any variable. With `mask=true`, values flagged as bad are replaced by `null`: those where one of the variable's flags isn't 0, even if the flags aren't requested. A missing flag keeps the value, and the flags themselves are never masked. Issues never mask values: they're listed at `GET /datasets/{dataset_id}/issues`.
 
         **Formats:** JSON by default. `format=csv` returns one row per time, with a column per variable named after it, and an empty field for a missing value. It's only for `timeSeries` datasets, as the other feature types have variables on more than one dimension (400). `format=binary` is for clients that plot a lot of data, such as the website: the same document as a JSON header, followed by the values as little-endian typed arrays (times as `float64` milliseconds since 1970-01-01 UTC, depths `float64`, variables `float32` with NaN for missing values). The body is the header's length (`uint32`), the header (padded with spaces to a multiple of 8 bytes), then the arrays, each at a multiple of 8 bytes. In the header, each `values` is replaced by `{dtype, shape, offset}`, the offset counted from the end of the header.
 
@@ -5722,7 +5722,7 @@ components:
     mask:
       name: mask
       in: query
-      description: "Replace values flagged as bad with `null`. Issues never mask values."
+      description: "Replace values flagged as bad with `null`: those where one of their flag variables isn't 0. A missing flag keeps the value. Issues never mask values."
       schema:
         type: boolean
         default: false
