@@ -11,3 +11,4 @@ filesystem/*
 .githooks
 .pyc
 __pycache__/
+db/*

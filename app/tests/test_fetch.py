@@ -6,6 +6,7 @@ Each test writes its files to its own folder in the `public` bucket, which anony
 import os
 import shutil
 import subprocess
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,12 +33,17 @@ class Bucket:
     self.endpoint = endpoint
     self.prefix = f"fetch-tests/{uuid.uuid4().hex[:12]}"
     self.remote = f":s3,provider='Other',access_key_id='test-admin',secret_access_key='test-admin-secret',endpoint='{endpoint}':public/{self.prefix}"
+    self._put_at: dict[str, float] = {}  # when each file was last written
 
   def _rclone(self, *args: str, input: bytes | None = None) -> None:
     subprocess.run(["rclone", "--config", "", *args], input=input, check=True, capture_output=True, env={"PATH": os.environ["PATH"]})
 
   def put(self, path: str, content: str | bytes) -> None:
+    # S3 keeps modification times to the second, so a file overwritten in the same second with the same size looks unchanged
+    if (put_at := self._put_at.get(path)) is not None:
+      time.sleep(max(0.0, int(put_at) + 1 - time.time()))
     self._rclone("rcat", f"{self.remote}/{path}", input=content.encode() if isinstance(content, str) else content)
+    self._put_at[path] = time.time()
 
   def remove(self, path: str) -> None:
     self._rclone("deletefile", f"{self.remote}/{path}")

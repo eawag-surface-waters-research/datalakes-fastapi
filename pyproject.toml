@@ -6,16 +6,16 @@ dependencies = [
     "aiohttp>=3.14.5",
     "alembic>=1.20.1",
     "asyncpg>=0.32.0",
-    "fastapi[standard]>=0.162.0",
+    "fastapi[standard]>=0.165.0",
     "h5netcdf>=1.8.3",
-    "httpx>=0.28.1",
-    "icechunk>=2.4.0",
+    "httpx>=0.29.0",
+    "icechunk>=2.4.1",
     "netcdf4>=1.7.5.1.post1",
     "python-dotenv>=1.2.4",
-    "rapidfuzz>=3.14.6",
-    "sentry-sdk>=2.73.0",
-    "sqlalchemy[asyncio]>=2.1.6",
-    "sqlmodel>=0.0.48",
+    "rapidfuzz>=3.14.7",
+    "sentry-sdk>=3.0.2",
+    "sqlalchemy[asyncio]>=2.1.9",
+    "sqlmodel>=0.0.50",
     "xarray>=2026.9.0",
     "zarr>=3.4.2",
 ]
@@ -24,7 +24,7 @@ dependencies = [
 dev = [
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
-    "ruff>=0.17.3",
+    "ruff>=0.17.6",
 ]
 
 [tool.ruff]
@@ -39,3 +39,4 @@ extend-select = ["I"]
 
 [tool.pytest.ini_options]
 anyio_mode = "auto"
+testpaths = ["app/tests"]

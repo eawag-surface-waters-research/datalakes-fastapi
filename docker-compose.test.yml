@@ -4,7 +4,7 @@
 # - missing: doesn't exist, but anonymous reads are allowed, so listing it gives "not found"
 services:
   s3:
-    image: chrislusf/seaweedfs:4.53
+    image: chrislusf/seaweedfs:4.56
     container_name: datalakes_test_s3
     command: server -s3 -s3.config=/etc/seaweedfs/s3.json -dir=/data
     volumes:

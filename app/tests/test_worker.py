@@ -251,7 +251,8 @@ async def test_cancel_running_job(worker_engine, make_worker, worker_client):
 
   response = await worker_client.post(f"/jobs/{job_id}/cancel")
   assert response.status_code == 200
-  assert response.json()["status"] == "running"
+  # the worker may already have cancelled the job between the route's commit and its refresh, so it can be `cancelled` too
+  assert response.json()["status"] in ("running", "cancelled")
 
   async with asyncio.timeout(5):  # long before the job's 30 s
     await run
