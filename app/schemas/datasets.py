@@ -99,6 +99,10 @@ class DatasetRead(DatasetBase):
   depth_max: float | None
   downloads: int
   version: int
+  snapshot_id: str | None = Field(
+    description="The snapshot of the dataset's Icechunk repository that holds its current data, `null` before the first build. "
+    "Open this snapshot when reading the repository directly."
+  )
   created_at: datetime
   updated_at: datetime
   created_by: int | None

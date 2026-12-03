@@ -23,6 +23,7 @@ async def test_create_dataset_defaults_to_a_draft(client):
   assert body["version"] == 1
   assert body["downloads"] == 0
   assert body["time_start"] is None
+  assert body["snapshot_id"] is None
   assert body["created_at"] is not None
 
 
@@ -247,6 +248,14 @@ async def test_list_datasets_sorting(client, session):
   assert await titles("recent") == ["c new", "b old", "A no data"]  # datasets without data come last
   assert await titles("downloads") == ["c new", "b old", "A no data"]
   assert [dataset["title"] for dataset in (await client.get("/datasets")).json()] == await titles("title")  # the default
+
+
+async def test_dataset_has_its_snapshot(client, session):
+  dataset = Dataset(title="Built", status=DatasetStatus.published, snapshot_id="D3S4D4BFT5T65BYNMQHG")
+  session.add(dataset)
+  await session.flush()
+  assert (await client.get(f"/datasets/{dataset.id}")).json()["snapshot_id"] == "D3S4D4BFT5T65BYNMQHG"
+  assert [d["snapshot_id"] for d in (await client.get("/datasets")).json()] == ["D3S4D4BFT5T65BYNMQHG"]
 
 
 async def test_datasets_without_title_come_last(client, session):

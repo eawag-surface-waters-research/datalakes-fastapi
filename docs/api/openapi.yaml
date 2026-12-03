@@ -213,6 +213,7 @@ paths:
                       depth_max: 110.0
                       downloads: 1520
                       version: 14
+                      snapshot_id: D3S4D4BFT5T65BYNMQHG
                       created_at: "2019-03-20T09:12:00Z"
                       updated_at: "2024-10-30T00:05:00Z"
                       created_by: 4182730
@@ -434,6 +435,7 @@ paths:
                     depth_max: null
                     downloads: 0
                     version: 2
+                    snapshot_id: null
                     created_at: "2024-10-30T09:00:00Z"
                     updated_at: "2024-10-31T14:20:00Z"
                     created_by: null
@@ -4273,6 +4275,7 @@ components:
             - depth_max
             - downloads
             - version
+            - snapshot_id
             - created_at
             - updated_at
             - created_by
@@ -4307,6 +4310,11 @@ components:
               minimum: 1
               description: Goes up whenever the dataset's data or metadata changes, including its variables and issues. Data responses send it as their `ETag`.
               examples: [14]
+            snapshot_id:
+              type: [string, "null"]
+              description: |
+                The snapshot of the dataset's Icechunk repository that holds its current data, `null` before the first build. The repository is served read-only at `/icechunk/{dataset_id}`. Open this snapshot, not the tip of the `main` branch, when reading it directly.
+              examples: [D3S4D4BFT5T65BYNMQHG]
             created_at:
               type: string
               format: date-time
