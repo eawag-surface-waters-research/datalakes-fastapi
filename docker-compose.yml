@@ -38,6 +38,7 @@ services:
       GITHUB_REDIRECT_URI: "${GITHUB_REDIRECT_URI}"
       GITHUB_ORG: "${GITHUB_ORG}"
       GITHUB_TEAM_SLUG: "${GITHUB_TEAM_SLUG}"
+      FORWARDED_ALLOW_IPS: "*" # uvicorn takes the client's address from nginx's X-Forwarded-For
     container_name:
       datalakes-fastapi
     healthcheck:
@@ -48,8 +49,6 @@ services:
     restart: unless-stopped
     volumes:
       - "${FILESYSTEM}:/code/filesystem:ro"
-    ports:
-      - 8000:8000
     extra_hosts:
       - "host.docker.internal:host-gateway"
   worker:
@@ -76,3 +75,13 @@ services:
       - "${FILESYSTEM}:/code/filesystem"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+  nginx:
+    image: nginx:1.29-alpine
+    container_name:
+      datalakes-nginx
+    restart: unless-stopped
+    volumes:
+      - "${FILESYSTEM}/icechunk:/srv/icechunk:ro"
+      - "./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro"
+    ports:
+      - 8000:80
