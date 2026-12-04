@@ -1,7 +1,8 @@
 """
 Reads an archived file into the shape its dataset's store keeps:
-- `timeSeries` and `timeSeriesProfile: the dataset's variables, renamed to their names in the dataset, on a time
-  dimension named after the dataset's time variable, and for a `timeSeriesProfile` a depth dimension named after its depth variable.
+- `timeSeries` and `timeSeriesProfile`: the dataset's variables, renamed to their names in the dataset, on a time
+  dimension named after the dataset's time variable, and a second axis named after its axis variable, if it has one
+  (a `timeSeriesProfile`'s depth).
 - `profile`: one cast, with every variable on one sample dimension ("obs") in the file's order.
 Missing values are NaN: `_FillValue`, `missing_value` and the variable's `decoding` are applied.
 """
@@ -49,14 +50,14 @@ def read_file(path: Path, variables: Sequence[VariableCommon], feature_type: Fea
   """
   Reads a file and returns its data as an xarray Dataset.
   The file's data for the dataset, in memory: its variables renamed to the dataset's, on a time dimension named after the dataset's
-  time variable (and for a `timeSeriesProfile` a depth dimension named after its depth variable), with decoded times (time steps
+  time variable (and a second axis named after its axis variable, if it has one), with decoded times (time steps
   without a time left out) and missing values as NaN.
   """
   if feature_type not in SUPPORTED_FEATURE_TYPES:
     raise DataError(f"{feature_type} datasets can't be written yet")
 
   time_var = time_variable(variables)
-  depth_var = depth_variable(variables, feature_type)
+  axis_var = axis_variable(variables, feature_type)
 
   with xr.open_dataset(path, decode_times=False, decode_timedelta=False, mask_and_scale=True) as ds:
     time = ds.variables[time_var.source_name]
@@ -64,42 +65,42 @@ def read_file(path: Path, variables: Sequence[VariableCommon], feature_type: Fea
       raise DataError(f"{path.name}: time variable '{time_var.source_name}' has dimensions ({_dims(time)}), a {feature_type} needs one")
     time_dim = time.dims[0]
 
-    depth_dim = None
-    if depth_var is not None:
-      depth = ds.variables[depth_var.source_name]
-      if depth.ndim != 1 or depth.dims[0] == time_dim:
+    axis_dim = None
+    if axis_var is not None:
+      axis = ds.variables[axis_var.source_name]
+      if axis.ndim != 1 or axis.dims[0] == time_dim:
         raise DataError(
-          f"{path.name}: depth variable '{depth_var.source_name}' has dimensions ({_dims(depth)}), a {feature_type} needs one other than time"
+          f"{path.name}: depth variable '{axis_var.source_name}' has dimensions ({_dims(axis)}), a {feature_type} needs one other than time"
         )
-      depth_dim = depth.dims[0]
+      axis_dim = axis.dims[0]
 
     # a variable's dimensions in the file, and what they're called in the store
     names = {time_dim: time_var.name}
     allowed = [(time_dim,)]
-    if depth_var is not None:
-      names[depth_dim] = depth_var.name
-      allowed += [(time_dim, depth_dim), (depth_dim, time_dim)]
+    if axis_var is not None:
+      names[axis_dim] = axis_var.name
+      allowed += [(time_dim, axis_dim), (axis_dim, time_dim)]
 
     data: dict[str, tuple[tuple, np.ndarray, dict[str, Any]]] = {}  # variable name -> (dims, values, attrs)
     for variable in variables:
-      if variable is time_var or variable is depth_var:
+      if variable is time_var or variable is axis_var:
         continue
 
       var = ds.variables[variable.source_name]
       if var.dims not in allowed:
         expected = " or ".join(f"({', '.join(map(str, dims))})" for dims in allowed[:2])
         raise DataError(f"{path.name}: variable '{variable.source_name}' has dimensions ({_dims(var)}), a {feature_type} needs {expected}")
-      if var.dims == (depth_dim, time_dim):
-        var = var.transpose(time_dim, depth_dim)  # the store always has time first, then depth
+      if var.dims == (axis_dim, time_dim):
+        var = var.transpose(time_dim, axis_dim)  # the store always has time first, then the second axis
       dims = tuple(names[dim] for dim in var.dims)
 
       data[variable.name] = (dims, _apply_decoding(np.asarray(var.values), variable.decoding), _attrs(variable))
 
     times = _decode_times(time)
     coords = {time_var.name: ((time_var.name,), times, _attrs(time_var, unit=False))}
-    if depth_var is not None:
-      depths = _apply_decoding(np.asarray(ds.variables[depth_var.source_name].values), depth_var.decoding)
-      coords[depth_var.name] = ((depth_var.name,), depths, _attrs(depth_var))
+    if axis_var is not None:
+      axis_values = _apply_decoding(np.asarray(ds.variables[axis_var.source_name].values), axis_var.decoding)
+      coords[axis_var.name] = ((axis_var.name,), axis_values, _attrs(axis_var))
 
     out = xr.Dataset(data, coords=coords)
     return out.isel({time_var.name: ~np.isnat(times)})  # leave out the time steps that have no time after decoding
@@ -112,10 +113,11 @@ def time_variable(variables: Sequence[VariableCommon]) -> VariableCommon:
   return times[0]
 
 
-def depth_variable(variables: Sequence[VariableCommon], feature_type: FeatureType) -> VariableCommon | None:
+def axis_variable(variables: Sequence[VariableCommon], feature_type: FeatureType) -> VariableCommon | None:
   """
-  The depth variable of a `timeSeriesProfile`: the one coordinate variable on a single dimension other than time's`.
-  `None` for a `timeSeries`.
+  The second axis of a dataset whose data is on time and one other dimension: the one coordinate variable on a single dimension
+  other than time's. Its values make up the store's second axis, the union of the files' values.
+  For a `timeSeriesProfile` it's the depth axis. `None` for a `timeSeries`.
   """
   if feature_type != FeatureType.time_series_profile:
     return None
@@ -133,6 +135,16 @@ def depth_variable(variables: Sequence[VariableCommon], feature_type: FeatureTyp
       f"a timeSeriesProfile needs exactly one coordinate variable on its depth dimension, e.g. depth(depth), the dataset has {len(depths)}{found}"
     )
   return depths[0]
+
+
+def depth_variable(variables: Sequence[VariableCommon], feature_type: FeatureType) -> VariableCommon | None:
+  """
+  The vertical axis: the second axis of a `timeSeriesProfile`, which gives the dataset's depth extents and is selected with a depth range.
+  `None` for a `timeSeries`.
+  """
+  if feature_type != FeatureType.time_series_profile:
+    return None
+  return axis_variable(variables, feature_type)
 
 
 def cast_depth_variable(variables: Sequence[VariableBase], depth_parameter_id: int | None) -> VariableBase:

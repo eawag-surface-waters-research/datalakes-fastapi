@@ -3,8 +3,9 @@ Writes the data of a  dataset into its Icechunk repository.
 
 The repository's root group is one xarray dataset with:
 - `time`: the whole time axis, sorted and unique
-- `depth` (`timeSeriesProfile` only): the sorted union of the depths of all files. Values are NaN at the depths it doesn't have.
-- one float64 array per variable on `(time,)` or `(time, depth)`, chunked along time with about `CHUNK_BYTES` per chunk.
+- the second axis, if the dataset has one (a `timeSeriesProfile`'s `depth`): the sorted union of the axis values of all files.
+  A file's values are NaN at the axis values it doesn't have.
+- one float64 array per variable on `(time,)` or `(time, axis)`, chunked along time with about `CHUNK_BYTES` per chunk.
 
 Two ways to write:
 - `write`: the whole dataset (`start=None`) or everything from `start` on: the store is cut at `start` and the files are read again from there and appended. The chunks before `start` stay as they are.
@@ -24,7 +25,7 @@ from icechunk.xarray import to_icechunk
 from zarr.errors import GroupNotFoundError
 
 from app.enums import FeatureType
-from app.file_reading import DataError, depth_variable, read_file, time_variable
+from app.file_reading import DataError, axis_variable, depth_variable, read_file, time_variable
 from app.inspection import utc_datetime
 from app.schemas.variables import VariableCommon
 
@@ -59,7 +60,7 @@ def write(
   files: Sequence[SourceFile],
   variables: Sequence[VariableCommon],
   feature_type: FeatureType,
-  depths: np.ndarray | None,
+  axis: np.ndarray | None,
   start: datetime | None = None,
 ) -> Written:
   """
@@ -91,7 +92,7 @@ def write(
       relevant_file_paths = [
         file.path for file in relevant_files if _datetime64(file.time_start) < window_end and _datetime64(file.time_end) >= window_start
       ]
-      combined_dataset, window_warnings = combine(relevant_file_paths, variables, feature_type, window_start, window_end, depths)
+      combined_dataset, window_warnings = combine(relevant_file_paths, variables, feature_type, window_start, window_end, axis)
       warnings += window_warnings
 
       if combined_dataset is None:
@@ -99,7 +100,7 @@ def write(
 
       if is_data_written:
         # data has already been written, so this is an append
-        to_icechunk(combined_dataset, session, append_dim=time_name, mode="a-")  # mode "a-" leaves the depth axis alone
+        to_icechunk(combined_dataset, session, append_dim=time_name, mode="a-")  # mode "a-" leaves the second axis alone
       else:
         # this is the first data written, so the store is empty and we can write it as a new dataset
         to_icechunk(combined_dataset, session, mode="w", encoding=_encoding(combined_dataset, time_name))
@@ -114,7 +115,7 @@ def rewrite_region(
   files: Sequence[SourceFile],
   variables: Sequence[VariableCommon],
   feature_type: FeatureType,
-  depths: np.ndarray | None,
+  axis: np.ndarray | None,
   start: datetime,
   end: datetime,
 ) -> Written | None:
@@ -132,9 +133,7 @@ def rewrite_region(
   times = store[time_name].values
   first, last = int(np.searchsorted(times, lower, side="left")), int(np.searchsorted(times, upper, side="right"))
   relevant_files = [file for file in files if _datetime64(file.time_start) <= upper and _datetime64(file.time_end) >= lower]
-  combined_dataset, warnings = combine(
-    [file.path for file in relevant_files], variables, feature_type, lower, upper + np.timedelta64(1, "ns"), depths
-  )
+  combined_dataset, warnings = combine([file.path for file in relevant_files], variables, feature_type, lower, upper + np.timedelta64(1, "ns"), axis)
 
   new_times = np.array([], dtype="datetime64[ns]") if combined_dataset is None else combined_dataset[time_name].values
   if not np.array_equal(new_times, times[first:last]) or (
@@ -144,8 +143,8 @@ def rewrite_region(
     return None
 
   if combined_dataset is not None:
-    depth_var = depth_variable(variables, feature_type)
-    region = combined_dataset.drop_vars([depth_var.name] if depth_var is not None else [])  # the depth axis is not written
+    axis_var = axis_variable(variables, feature_type)
+    region = combined_dataset.drop_vars([axis_var.name] if axis_var is not None else [])  # the second axis is not written
     to_icechunk(region, session, region={time_name: slice(first, last)}, mode="r+")
 
   return _extents(session, len(new_times), warnings, variables, feature_type)
@@ -157,7 +156,7 @@ def combine(
   feature_type: FeatureType,
   start: np.datetime64,
   end: np.datetime64,
-  depths: np.ndarray | None,
+  axis: np.ndarray | None,
 ) -> tuple[xr.Dataset | None, list[str]]:
   """
   The data of the files in `paths` from `start` to `end` (excluded).
@@ -165,7 +164,7 @@ def combine(
   `None` if no file has data in the range.
   """
   time_name = time_variable(variables).name
-  depth_var = depth_variable(variables, feature_type)
+  axis_var = axis_variable(variables, feature_type)
 
   parts: list[xr.Dataset] = []
   for path in sorted(paths):
@@ -174,8 +173,8 @@ def combine(
     ds = ds.isel({time_name: (times >= start) & (times < end)})
     if not ds.sizes[time_name]:
       continue
-    if depth_var is not None:
-      ds = _on_depths(ds, path, depth_var.name, depths)
+    if axis_var is not None:
+      ds = _on_axis(ds, path, axis_var.name, axis)
     parts.append(ds)
 
   if not parts:
@@ -201,39 +200,39 @@ def combine(
   return combined, warnings
 
 
-def _on_depths(ds: xr.Dataset, path: Path, depth_name: str, depths: np.ndarray | None) -> xr.Dataset:
-  """The file's data on the dataset's depth axis: NaN at the depths the file doesn't have. Depths that are NaN are dropped."""
-  if depths is None:
+def _on_axis(ds: xr.Dataset, path: Path, axis_name: str, axis: np.ndarray | None) -> xr.Dataset:
+  """The file's data on the dataset's second axis: NaN at the axis values the file doesn't have. Axis values that are NaN are dropped."""
+  if axis is None:
     raise DataError("a timeSeriesProfile needs a depth axis to be written")
 
-  values = ds[depth_name].values
-  ds = ds.isel({depth_name: np.isfinite(values)})  # drop NaN depths
-  if len(np.unique(ds[depth_name].values)) != ds.sizes[depth_name]:
-    raise DataError(f"{path.name}: the depth variable '{depth_name}' has the same value more than once")
+  values = ds[axis_name].values
+  ds = ds.isel({axis_name: np.isfinite(values)})  # drop NaN axis values
+  if len(np.unique(ds[axis_name].values)) != ds.sizes[axis_name]:
+    raise DataError(f"{path.name}: the depth variable '{axis_name}' has the same value more than once")
 
-  # reindexing would silently drop the values at depths that aren't on the axis
-  missing = np.setdiff1d(ds[depth_name].values, depths)
+  # reindexing would silently drop the values that aren't on the axis
+  missing = np.setdiff1d(ds[axis_name].values, axis)
   if missing.size:
     raise DataError(
       f"{path.name}: has depths that aren't on the dataset's depth axis: {', '.join(f'{value:g}' for value in missing)}. Rebuild the dataset"
     )
 
-  attrs = ds[depth_name].attrs
-  ds = ds.reindex({depth_name: depths})
-  ds[depth_name].attrs = attrs
+  attrs = ds[axis_name].attrs
+  ds = ds.reindex({axis_name: axis})
+  ds[axis_name].attrs = attrs
   return ds
 
 
 def _encoding(ds: xr.Dataset, time_name: str) -> dict:
-  """The encoding of a new store: exact times and chunks of about `CHUNK_BYTES` along time with whole depth axes."""
+  """The encoding of a new store: exact times and chunks of about `CHUNK_BYTES` along time with whole second axes."""
   encoding: dict = {time_name: {"units": TIME_UNITS, "dtype": "int64", "chunks": (TIME_CHUNK_BYTES // 8,)}}
 
   for name, var in ds.data_vars.items():
-    additional_dims = [ds.sizes[dim] for dim in var.dims[1:]]  # the depth axis, if any
+    additional_dims = [ds.sizes[dim] for dim in var.dims[1:]]  # the second axis, if any
     num_rows = max(1, CHUNK_BYTES // (var.dtype.itemsize * int(np.prod(additional_dims, dtype=int))))
     encoding[name] = {
       "chunks": (num_rows, *additional_dims)
-    }  # the depth axis is not chunked, so that a chunk of a variable has the whole depth axis and can be read in one go
+    }  # the second axis is not chunked, so that a chunk of a variable has the whole axis and can be read in one go
 
   return encoding
 
