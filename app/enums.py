@@ -51,6 +51,7 @@ class JobType(StrEnum):
   rebuild = "rebuild"
   export = "export"
   cleanup = "cleanup"
+  export_cleanup = "export_cleanup"
   test = "test"
 
 
@@ -72,11 +73,6 @@ class FileStatus(StrEnum):
 class DataFormat(StrEnum):
   json = "json"
   binary = "binary"
-  csv = "csv"
-
-
-class ExportFormat(StrEnum):
-  netcdf = "netcdf"
   csv = "csv"
 
 

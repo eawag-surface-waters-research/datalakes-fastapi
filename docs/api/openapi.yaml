@@ -98,7 +98,7 @@ tags:
   - name: Availability
     description: When data exists, per dataset and variable, and which datasets have data in a given period and area.
   - name: Exports
-    description: Large downloads, prepared in the background. Identical requests share one export.
+    description: Large downloads of a dataset's original NetCDF files, zipped in the background and kept for 2 hours. Identical requests share one export.
   # Maintenance
   - name: Maintenance
     description: Increase a dataset's version to clear its cache, rebuild datasets, and manage the sync tokens that external callers use. Owners only.
@@ -2575,7 +2575,7 @@ paths:
 
         **Formats:** JSON by default. `format=csv` returns one row per time (or per sample of a cast), with a column per coordinate and variable named after it, and an empty field for a missing value. It's only for `timeSeries` and `profile` datasets, as a `timeSeriesProfile` has variables on two dimensions (400). `format=binary` is for clients that plot a lot of data, such as the website: the same document as a JSON header, followed by the values as little-endian typed arrays (times as `float64` milliseconds since 1970-01-01 UTC, depths `float64`, variables `float32` with NaN for missing values). The body is the header's length (`uint32`), the header (padded with spaces to a multiple of 8 bytes), then the arrays, each at a multiple of 8 bytes. In the header, each `values` is replaced by `{dtype, shape, offset}`, the offset counted from the end of the header.
 
-        **Size:** responses above about a certain size are refused with 413, pointing to `POST /exports` with the same query. A time range without data returns empty arrays.
+        **Size:** responses above about a certain size are refused with 413, pointing to `POST /exports` with the same dataset and period. A time range without data returns empty arrays.
 
         - **Drafts:** their data can be read like any other.
         - **Link datasets** have no data here (404 with code `link_dataset`). Their data is at their `external_url`.
@@ -3050,7 +3050,7 @@ paths:
       operationId: estimateExport
       summary: Estimate the size of an export
       description: |
-        Estimates how large an export would be, without creating it, so the size can be shown before downloading. The estimate is meant to be within a factor of 2 of the real size. `existing` tells whether an identical export is already ready.
+        Tells how many files an export would hold and how large they are, without creating it, so the size can be shown before downloading. The size is the sum of the files' sizes. `existing` tells whether an identical export is already ready.
 
         **Access:** public.
       requestBody:
@@ -3062,6 +3062,8 @@ paths:
             examples:
               five_years:
                 $ref: "#/components/examples/FiveYearExportRequest"
+              file_list:
+                $ref: "#/components/examples/FileListExportRequest"
       responses:
         "200":
           description: The estimate.
@@ -3070,8 +3072,8 @@ paths:
               schema:
                 $ref: "#/components/schemas/ExportEstimate"
               example:
+                files: 60
                 size: 734003200
-                values: 91238400
                 existing: null
         "400":
           $ref: "#/components/responses/BadRequest"
@@ -3086,11 +3088,16 @@ paths:
       operationId: createExport
       summary: Create an export
       description: |
-        Prepares a file with a subset of a dataset, in the background, for downloads too large for the data endpoint. It takes the same query as the data endpoint, plus a `format`: NetCDF or CSV. The file is zipped with a README holding the dataset's metadata, citation, license and variables.
+        Zips some of the dataset's original NetCDF files in the background. The files are chosen in one of two ways:
 
-        The export's ID is a hash of the dataset, its `version` and the query. An identical request therefore returns the same export: 200 if it's ready, 202 if it's still being prepared. Once the dataset's data changes, the same query creates a new export.
+        - a period: the files whose time range overlaps `start`–`end`;
+        - a list: the files in `file_ids`. Every listed file must belong to the dataset and have passed its checks, otherwise the request fails with 400.
 
-        Poll `GET /exports/{export_id}` until `status` is `ready`, then download it. Exports are deleted 7 days after they're ready, or earlier, oldest first, when exports use more than their disk budget.
+        The zip holds only the files, at their paths in the dataset's archive, exactly as they were published. Files that failed the dataset's checks aren't included. For a subset of variables or depths, use the data endpoint.
+
+        The export's ID is a hash of the dataset, its `version`, and the period or the file IDs. An identical request therefore returns the same export: 200 if it's ready, 202 if it's still being prepared. Once the dataset's data changes, the same request creates a new export. A `failed` or `expired` export is prepared again.
+
+        Poll `GET /exports/{export_id}` until `status` is `ready`, then download it. Exports are deleted 2 hours after they're ready.
 
         **Access:** public.
       requestBody:
@@ -3102,6 +3109,8 @@ paths:
             examples:
               five_years:
                 $ref: "#/components/examples/FiveYearExportRequest"
+              file_list:
+                $ref: "#/components/examples/FileListExportRequest"
       responses:
         "200":
           description: An identical export is ready.
@@ -3122,7 +3131,17 @@ paths:
                 queued:
                   $ref: "#/components/examples/QueuedExport"
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: The request makes no sense, e.g. `start` after `end`, or a listed file isn't in the dataset or failed its checks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                invalid_files:
+                  summary: A listed file can't be exported
+                  value:
+                    detail: "Files not in dataset 123: 90412. Files that failed their checks: 88120"
+                    code: invalid_files
         "404":
           $ref: "#/components/responses/NoData"
         "422":
@@ -3136,7 +3155,7 @@ paths:
       operationId: getExport
       summary: Get an export's status
       description: |
-        Returns an export's status, and its `download_url` once it's ready. An export goes from `queued` to `running` to `ready`, or to `failed`. When it's deleted, it becomes `expired`, and creating it again rebuilds it.
+        Returns an export's status, and its `download_url` once it's ready. An export goes from `queued` to `running` to `ready`, or to `failed`. 2 hours after it's ready it becomes `expired` and its zip is deleted. Creating it again prepares it again.
 
         **Access:** public.
       responses:
@@ -3162,48 +3181,21 @@ paths:
       operationId: downloadExport
       summary: Download an export
       description: |
-        Downloads a ready export as a zip file. Range requests are supported, so an interrupted download can resume. Each download (a request from the first byte) counts towards the dataset's `downloads`.
+        Redirects to the export's zip file in S3 through a temporary link that works until the export expires. The S3 store serves the file.
 
         **Access:** public.
-      parameters:
-        - name: Range
-          in: header
-          description: Byte range to resume a download, as in HTTP.
-          schema:
-            type: string
-          example: bytes=104857600-
       responses:
-        "200":
-          description: The zip file, with the data file and a README.
+        "307":
+          description: Redirect to the zip file, named `{export_id}.zip`.
           headers:
-            Content-Disposition:
-              description: The file name.
+            Location:
+              description: Temporary link to the zip file, valid until the export's `expires_at`.
               schema:
                 type: string
-              example: attachment; filename="datalakes-123-v14-9f2c4e7a1b3d5f60.zip"
-            Accept-Ranges:
-              schema:
-                type: string
-              example: bytes
-          content:
-            application/zip:
-              schema:
-                type: string
-                contentMediaType: application/zip
-        "206":
-          description: The requested part of the zip file.
-          headers:
-            Content-Range:
-              schema:
-                type: string
-              example: bytes 104857600-698351615/698351616
-          content:
-            application/zip:
-              schema:
-                type: string
-                contentMediaType: application/zip
+                format: uri
+              example: https://s3.eu-central-1.amazonaws.com/datalakes-exports/exports/9f2c4e7a1b3d5f60.zip?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=7200&X-Amz-Signature=…
         "404":
-          description: The export doesn't exist, or has expired.
+          description: The export doesn't exist, has expired, or failed.
           content:
             application/json:
               schema:
@@ -3219,6 +3211,11 @@ paths:
                   value:
                     detail: Export 9f2c4e7a1b3d5f60 has expired. Create it again with POST /exports.
                     code: export_expired
+                failed:
+                  summary: The export failed
+                  value:
+                    detail: "Export 9f2c4e7a1b3d5f60 failed: dataset 123 changed while the export was queued. Create it again with POST /exports."
+                    code: export_failed
         "409":
           description: The export isn't ready yet.
           content:
@@ -3228,6 +3225,35 @@ paths:
               example:
                 detail: Export 9f2c4e7a1b3d5f60 is still running (40 %)
                 code: export_not_ready
+
+  /exports/cleanup:
+    post:
+      tags: [Maintenance]
+      operationId: cleanUpExports
+      summary: Delete expired exports
+      description: |
+        Queues an `export_cleanup` job, which deletes the zip files of exports that are past their `expires_at` from the bucket and marks the exports `expired`. It also deletes zip files older than 2 hours that no ready export points to, e.g. left by a failed job.
+
+        **Access:** owner.
+      responses:
+        "202":
+          description: The cleanup job.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+              example:
+                id: 6230
+                dataset_id: null
+                type: export_cleanup
+                status: queued
+                progress: null
+                error: null
+                log: ""
+                result: null
+                created_at: "2024-11-02T12:00:00Z"
+                started_at: null
+                finished_at: null
 
   # ---------------------------------------------------------------------------
   # Maintenance
@@ -3428,7 +3454,7 @@ components:
             export_url:
               type: string
               format: uri-reference
-              description: Where to create an export with the same query, using `POST`.
+              description: Where to create an export of the same dataset and period, using `POST`.
               examples: [/exports]
             estimated_size:
               type: integer
@@ -3439,7 +3465,7 @@ components:
               description: Largest response size served synchronously, in bytes.
               examples: [52428800]
             export_request:
-              description: The same query as an export request, ready to send to `POST /exports`.
+              description: An export request for the same dataset and period, ready to send to `POST /exports`. The export holds the original files, with all variables and depths.
               $ref: "#/components/schemas/ExportRequest"
       examples:
         - detail: The response would be too large. Create an export instead.
@@ -3449,10 +3475,8 @@ components:
           max_size: 52428800
           export_request:
             dataset_id: 123
-            variables: [temperature]
             start: "2019-01-01"
             end: "2023-12-31"
-            format: netcdf
 
     Job:
       type: object
@@ -3530,9 +3554,10 @@ components:
         - `fetch`: copy new and changed files from the source and drop removed ones. Nothing is processed.
         - `sync`: a fetch, then process the new and changed files.
         - `rebuild`: rebuild a dataset's Zarr stores from its archived files.
-        - `export`: prepare a large download.
+        - `export`: zip a dataset's original files for a period and upload them to S3.
         - `cleanup`: delete the files of a deleted dataset. Queued by `DELETE /datasets/{dataset_id}`. Its `dataset_id` is `null`, as the dataset is gone; the deleted dataset's ID is in `params`.
-      enum: [fetch, sync, rebuild, export, cleanup]
+        - `export_cleanup`: delete expired exports from S3. Its `dataset_id` is `null`.
+      enum: [fetch, sync, rebuild, export, cleanup, export_cleanup]
 
     JobStatus:
       type: string
@@ -5374,18 +5399,12 @@ components:
     # -------------------------------------------------------------------------
     ExportRequest:
       type: object
-      description: What to export. The same query as the data endpoint, plus a format.
-      required: [dataset_id, format]
+      description: "What to export: the dataset's original files whose time range overlaps `start`–`end`, or the files in `file_ids`. `file_ids` can't be combined with `start` or `end`."
+      required: [dataset_id]
       properties:
         dataset_id:
           type: integer
           examples: [123]
-        variables:
-          type: array
-          description: Variables to export. Leave it out for all.
-          items:
-            type: string
-          examples: [[temperature]]
         start:
           type: [string, "null"]
           description: A date or a full timestamp. Leave it out to start at the dataset's first value.
@@ -5394,58 +5413,71 @@ components:
           type: [string, "null"]
           description: A date (the whole day) or a full timestamp. Leave it out to end at the dataset's last value.
           examples: ["2023-12-31"]
-        depth_min:
-          type: [number, "null"]
-        depth_max:
-          type: [number, "null"]
-        mask:
-          type: boolean
-          default: false
-        format:
-          type: string
-          enum: [netcdf, csv]
+        file_ids:
+          type: [array, "null"]
+          description: IDs of the files to export. Instead of `start` and `end`. The order doesn't matter.
+          minItems: 1
+          maxItems: 10000
+          uniqueItems: true
+          items:
+            type: integer
+          examples: [[88117, 88118]]
 
     ExportEstimate:
       type: object
-      required: [size, values, existing]
+      required: [files, size, existing]
       properties:
+        files:
+          type: integer
+          description: Number of files the export would hold.
         size:
           type: integer
-          description: Estimated size of the zip file, in bytes.
-        values:
-          type: integer
-          description: Number of values in the export.
+          description: Total size of those files, in bytes.
         existing:
           type: [string, "null"]
           description: ID of an identical export that's ready, or `null`.
 
     ExportStatus:
       type: string
-      description: "`queued` → `running` → `ready`, or `failed`. A deleted export becomes `expired`."
+      description: "`queued` → `running` → `ready`, or `failed`. 2 hours after it's ready, an export becomes `expired` and its file is deleted."
       enum: [queued, running, ready, failed, expired]
 
     Export:
       type: object
-      description: A file prepared in the background with a subset of a dataset.
-      required: [id, dataset_id, version, query, status, progress, size, error, job_id, created_at, ready_at, expires_at, download_url, url]
+      description: A zip of a dataset's original files for a period, prepared in the background.
+      required: [id, dataset_id, version, start, end, file_ids, status, progress, file_count, size, error, job_id, created_at, ready_at, expires_at, download_url, url]
       properties:
         id:
           type: string
-          description: Hash of the dataset, its version and the query. Identical requests share an export.
+          description: Hash of the dataset, its version, and the period or the file IDs. Identical requests share an export.
           examples: [9f2c4e7a1b3d5f60]
         dataset_id:
           type: integer
         version:
           type: integer
           description: The dataset version exported.
-        query:
-          $ref: "#/components/schemas/ExportRequest"
+        start:
+          type: [string, "null"]
+          format: date-time
+          description: Start of the period. The dataset's first value if the request left it out. `null` for an export of `file_ids`.
+        end:
+          type: [string, "null"]
+          format: date-time
+          description: End of the period. The dataset's last value if the request left it out. `null` for an export of `file_ids`.
+        file_ids:
+          type: [array, "null"]
+          description: The requested file IDs, sorted, or `null` for an export of a period.
+          items:
+            type: integer
         status:
           $ref: "#/components/schemas/ExportStatus"
         progress:
           type: [number, "null"]
           minimum: 0
           maximum: 1
+        file_count:
+          type: [integer, "null"]
+          description: Number of files in the zip, once it's ready.
         size:
           type: [integer, "null"]
           description: Size of the zip file in bytes, once it's ready.
@@ -5463,11 +5495,11 @@ components:
         expires_at:
           type: [string, "null"]
           format: date-time
-          description: When the file will be deleted, at the latest.
+          description: When the file is deleted and the download link stops working.
         download_url:
           type: [string, "null"]
           format: uri-reference
-          description: Where to download the file, once it's ready.
+          description: Where to download the file, once it's ready. Redirects to a temporary link in S3.
         url:
           type: string
           format: uri-reference
@@ -5777,7 +5809,7 @@ components:
       name: export_id
       in: path
       required: true
-      description: Export ID, a hash of the dataset, its version and the query.
+      description: Export ID, a hash of the dataset, its version, and the period or the file IDs.
       schema:
         type: string
       example: 9f2c4e7a1b3d5f60
@@ -6538,13 +6570,17 @@ components:
             values: [12.4, 12.3, 12.1]
 
     FiveYearExportRequest:
-      summary: Five years of temperature as NetCDF
+      summary: Five years of files
       value:
         dataset_id: 123
-        variables: [temperature]
         start: "2019-01-01"
         end: "2023-12-31"
-        format: netcdf
+
+    FileListExportRequest:
+      summary: Two chosen files
+      value:
+        dataset_id: 123
+        file_ids: [88117, 88118]
 
     QueuedExport:
       summary: An export being prepared
@@ -6552,17 +6588,12 @@ components:
         id: 9f2c4e7a1b3d5f60
         dataset_id: 123
         version: 14
-        query:
-          dataset_id: 123
-          variables: [temperature]
-          start: "2019-01-01"
-          end: "2023-12-31"
-          depth_min: null
-          depth_max: null
-          mask: false
-          format: netcdf
+        start: "2019-01-01T00:00:00Z"
+        end: "2023-12-31T23:59:59.999999Z"
+        file_ids: null
         status: queued
         progress: null
+        file_count: null
         size: null
         error: null
         job_id: 6201
@@ -6578,22 +6609,17 @@ components:
         id: 9f2c4e7a1b3d5f60
         dataset_id: 123
         version: 14
-        query:
-          dataset_id: 123
-          variables: [temperature]
-          start: "2019-01-01"
-          end: "2023-12-31"
-          depth_min: null
-          depth_max: null
-          mask: false
-          format: netcdf
+        start: "2019-01-01T00:00:00Z"
+        end: "2023-12-31T23:59:59.999999Z"
+        file_ids: null
         status: ready
         progress: 1
-        size: 698351616
+        file_count: 60
+        size: 734012416
         error: null
         job_id: 6201
         created_at: "2024-11-02T10:00:00Z"
-        ready_at: "2024-11-02T10:06:41Z"
-        expires_at: "2024-11-09T10:06:41Z"
+        ready_at: "2024-11-02T10:01:12Z"
+        expires_at: "2024-11-02T12:01:12Z"
         download_url: /exports/9f2c4e7a1b3d5f60/download
         url: /exports/9f2c4e7a1b3d5f60
