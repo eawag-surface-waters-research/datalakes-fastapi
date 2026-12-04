@@ -25,7 +25,7 @@ from icechunk.xarray import to_icechunk
 from zarr.errors import GroupNotFoundError
 
 from app.enums import FeatureType
-from app.file_reading import DataError, axis_variable, depth_variable, read_file, time_variable
+from app.file_reading import DataError, axis_noun, axis_variable, depth_variable, read_file, time_variable
 from app.inspection import utc_datetime
 from app.schemas.variables import VariableCommon
 
@@ -174,7 +174,7 @@ def combine(
     if not ds.sizes[time_name]:
       continue
     if axis_var is not None:
-      ds = _on_axis(ds, path, axis_var.name, axis)
+      ds = _on_axis(ds, path, axis_var.name, axis, axis_noun(feature_type))
     parts.append(ds)
 
   if not parts:
@@ -200,21 +200,22 @@ def combine(
   return combined, warnings
 
 
-def _on_axis(ds: xr.Dataset, path: Path, axis_name: str, axis: np.ndarray | None) -> xr.Dataset:
+def _on_axis(ds: xr.Dataset, path: Path, axis_name: str, axis: np.ndarray | None, noun: str) -> xr.Dataset:
   """The file's data on the dataset's second axis: NaN at the axis values the file doesn't have. Axis values that are NaN are dropped."""
   if axis is None:
-    raise DataError("a timeSeriesProfile needs a depth axis to be written")
+    raise DataError(f"the axis '{axis_name}' is needed to write the data")
 
   values = ds[axis_name].values
   ds = ds.isel({axis_name: np.isfinite(values)})  # drop NaN axis values
   if len(np.unique(ds[axis_name].values)) != ds.sizes[axis_name]:
-    raise DataError(f"{path.name}: the depth variable '{axis_name}' has the same value more than once")
+    raise DataError(f"{path.name}: the {noun} variable '{axis_name}' has the same value more than once")
 
   # reindexing would silently drop the values that aren't on the axis
   missing = np.setdiff1d(ds[axis_name].values, axis)
   if missing.size:
+    what, axis_label = ("depths", "depth axis") if noun == "depth" else (f"{axis_name} values", "axis")
     raise DataError(
-      f"{path.name}: has depths that aren't on the dataset's depth axis: {', '.join(f'{value:g}' for value in missing)}. Rebuild the dataset"
+      f"{path.name}: has {what} that aren't on the dataset's {axis_label}: {', '.join(f'{value:g}' for value in missing)}. Rebuild the dataset"
     )
 
   attrs = ds[axis_name].attrs

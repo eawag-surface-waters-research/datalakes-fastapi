@@ -6,7 +6,7 @@ import pytest
 import xarray as xr
 
 from app.enums import FeatureType, VariableRole
-from app.file_reading import SAMPLE_DIM, DataError, cast_depth_variable, decode_depths, read_cast, read_file
+from app.file_reading import SAMPLE_DIM, DataError, axis_variable, cast_depth_variable, decode_values, depth_variable, read_cast, read_file
 from app.schemas.variables import VariableBase, VariableCommon
 
 UNIX_UNITS = "seconds since 1970-01-01 00:00:00"
@@ -86,10 +86,10 @@ def test_other_calendars_are_converted(tmp_path):
 
 
 def test_variable_not_on_the_time_dimension_fails(tmp_path):
-  path = netcdf(tmp_path / "a.nc", [NEW_YEAR_2024], [1.0], depth=("depth", np.array([1.0, 2.0])))
-  depth = VariableCommon(name="depth", source_name="depth", role=VariableRole.coordinate, dimensions=["depth"])
-  with pytest.raises(DataError, match=r"a.nc: variable 'depth' has dimensions \(depth\), a timeSeries needs \(time\)"):
-    read_file(path, [*VARIABLES, depth], TS)
+  path = netcdf(tmp_path / "a.nc", [NEW_YEAR_2024], [1.0], offset=("depth", np.array([1.0, 2.0])))
+  offset = VariableCommon(name="offset", source_name="offset", role=VariableRole.data, dimensions=["depth"])
+  with pytest.raises(DataError, match=r"a.nc: variable 'offset' has dimensions \(depth\), a timeSeries needs \(time\)"):
+    read_file(path, [*VARIABLES, offset], TS)
 
 
 def test_needs_one_time_variable(tmp_path):
@@ -136,7 +136,7 @@ def test_decoded_depths_are_the_ones_read(tmp_path):
   variables = [TIME, depth, PROFILE_TEMPERATURE]
 
   with xr.open_dataset(tmp_path / "b.nc", mask_and_scale=False) as raw:
-    decoded = decode_depths(raw.variables["depth"], depth)
+    decoded = decode_values(raw.variables["depth"], depth)
   assert np.array_equal(decoded, [1.0, np.nan, 10.0, np.nan], equal_nan=True)
   assert np.array_equal(decoded, read_file(tmp_path / "b.nc", variables, TSP)["depth"].values, equal_nan=True)
 
@@ -198,6 +198,62 @@ def test_profile_datasets_cant_be_written_yet(tmp_path):
   path = netcdf(tmp_path / "a.nc", [NEW_YEAR_2024], [1.0])
   with pytest.raises(DataError, match="profile datasets can't be written yet"):
     read_file(path, VARIABLES, FeatureType.profile)
+
+
+# a timeSeries with an axis that isn't vertical, e.g. the wavelength of spectra
+
+WAVELENGTH = VariableCommon(name="wavelength", source_name="wavelength", role=VariableRole.coordinate, dimensions=["wavelength"], unit="nm")
+RSR = VariableCommon(name="rsr", source_name="rsr", role=VariableRole.data, dimensions=["wavelength", "time"], unit="1/sr")
+SPECTRAL_VARIABLES = [TIME, WAVELENGTH, RSR]
+
+
+def spectral_netcdf(path: Path, times, wavelengths, values, **extra) -> Path:
+  """A file with rsr(wavelength, time), as the WISP station writes them. `values` are on (time, wavelength)."""
+  ds = xr.Dataset(
+    {"rsr": (("wavelength", "time"), np.asarray(values, dtype="float64").T, {"units": "1/sr"}), **extra},
+    coords={
+      "time": ("time", np.asarray(times, dtype="float64"), {"units": UNIX_UNITS}),
+      "wavelength": ("wavelength", np.asarray(wavelengths, dtype="float64"), {"units": "nm"}),
+    },
+  )
+  ds.to_netcdf(path=path, engine="netcdf4", format="NETCDF4")
+  return path
+
+
+def test_spectra_are_read_on_time_and_wavelength(tmp_path):
+  ed = ("time", np.array([0.0, 1.0]))  # a sensor setting on time only
+  path = spectral_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024, NEW_YEAR_2024 + 900], [400.0, 401.0, 402.0], [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], ed=ed)
+  variables = [*SPECTRAL_VARIABLES, VariableCommon(name="ed", source_name="ed", role=VariableRole.data, dimensions=["time"])]
+
+  ds = read_file(path, variables, TS)
+  assert ds["rsr"].dims == ("time", "wavelength")  # rsr(wavelength, time) is transposed
+  assert ds["rsr"].values.tolist() == [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+  assert ds["wavelength"].values.tolist() == [400.0, 401.0, 402.0]
+  assert ds["wavelength"].attrs == {"units": "nm"}
+  assert ds["ed"].dims == ("time",)
+
+
+def test_a_time_series_axis_isnt_vertical():
+  assert axis_variable(VARIABLES, TS) is None  # a timeSeries without an axis
+  assert axis_variable(SPECTRAL_VARIABLES, TS) is WAVELENGTH
+  assert depth_variable(SPECTRAL_VARIABLES, TS) is None  # so it gives no depth extents and isn't selected with a depth range
+  assert axis_variable(PROFILE_VARIABLES, TSP) is depth_variable(PROFILE_VARIABLES, TSP) is DEPTH
+
+
+def test_a_time_series_has_at_most_one_axis(tmp_path):
+  path = spectral_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024], [400.0], [[1.0]])
+  band = WAVELENGTH.model_copy(update={"name": "band", "source_name": "band", "dimensions": ["band"]})
+  with pytest.raises(
+    DataError, match=r"a timeSeries can have at most one coordinate variable on a dimension other than time, .* has 2: wavelength, band"
+  ):
+    read_file(path, [*SPECTRAL_VARIABLES, band], TS)
+
+
+def test_a_time_series_axis_on_time_fails(tmp_path):
+  path = spectral_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024], [400.0], [[1.0]], band=(("wavelength", "time"), np.array([[1.0]])))
+  band = WAVELENGTH.model_copy(update={"name": "band", "source_name": "band"})  # declared on (wavelength), but 2-D in the file
+  with pytest.raises(DataError, match=r"a.nc: axis variable 'band' has dimensions \(wavelength, time\), a timeSeries needs one other than time"):
+    read_file(path, [TIME, band, RSR], TS)
 
 
 # a profile: one cast per file, every variable on one sample dimension, as in datasets 674 and 667

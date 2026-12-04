@@ -796,6 +796,102 @@ async def test_profile_without_a_depth_variable_fails_before_the_checks(worker_e
   assert "Checking" not in job.log
 
 
+# a timeSeries with an axis that isn't vertical, e.g. the wavelength of spectra
+
+
+def spectral_netcdf(tmp_path: Path, start: int, wavelengths: list[float], steps: int = 2, value: float = 0.01) -> bytes:
+  """A WISP-style file with rsr(wavelength, time) every 15 minutes and a sensor setting on time only."""
+  ds = xr.Dataset(
+    {
+      "rsr": (("wavelength", "time"), np.full((len(wavelengths), steps), value), {"units": "1/sr"}),
+      "ed": ("time", np.zeros(steps)),
+    },
+    coords={
+      "time": ("time", start + 900 * np.arange(steps, dtype="float64"), {"units": UNIX_UNITS}),
+      "wavelength": ("wavelength", np.array(wavelengths), {"units": "nm"}),
+    },
+  )
+  path = tmp_path / f"spectra-{start}-{len(wavelengths)}-{steps}-{value}.nc"
+  ds.to_netcdf(path)
+  return path.read_bytes()
+
+
+async def add_spectra(engine: AsyncEngine, bucket) -> int:
+  dataset_id = await add_dataset(engine, bucket)  # a timeSeries
+  async with AsyncSession(engine) as session:
+    session.add(Variable(dataset_id=dataset_id, name="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
+    session.add(
+      Variable(dataset_id=dataset_id, name="wavelength", source_name="wavelength", role=VariableRole.coordinate, dimensions=["wavelength"], unit="nm")
+    )
+    session.add(
+      Variable(dataset_id=dataset_id, name="rsr", source_name="rsr", role=VariableRole.data, dimensions=["wavelength", "time"], unit="1/sr")
+    )
+    session.add(Variable(dataset_id=dataset_id, name="ed", source_name="ed", role=VariableRole.data, dimensions=["time"]))
+    await session.commit()
+  return dataset_id
+
+
+async def test_sync_writes_spectra(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", spectral_netcdf(tmp_path, START, [400.0, 401.0, 402.0], value=1.0))
+  bucket.put("b.nc", spectral_netcdf(tmp_path, START + 86_400, [401.0, 402.0, 403.0], value=2.0))  # a sensor with another range
+  dataset_id = await add_spectra(worker_engine, bucket)
+
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  data = await read_data(worker_engine, dataset_id)
+  assert data["wavelength"].values.tolist() == [400.0, 401.0, 402.0, 403.0]
+  assert data["rsr"].dims == ("time", "wavelength")
+  nan = np.nan
+  expected = [[1, 1, 1, nan], [1, 1, 1, nan], [nan, 2, 2, 2], [nan, 2, 2, 2]]
+  assert np.array_equal(data["rsr"].values, expected, equal_nan=True)
+  assert data["ed"].dims == ("time",)
+
+  # wavelengths aren't depths: neither the dataset nor the file index has any
+  dataset = await get_dataset(worker_engine, dataset_id)
+  assert (dataset.depth_min, dataset.depth_max) == (None, None)
+  assert {path: (file.depths, file.depth_min, file.depth_max) for path, file in (await index(worker_engine, dataset_id)).items()} == {
+    "a.nc": (None, None, None),
+    "b.nc": (None, None, None),
+  }
+
+
+async def test_new_wavelengths_write_all_the_data_again(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", spectral_netcdf(tmp_path, START, [400.0, 401.0]))
+  dataset_id = await add_spectra(worker_engine, bucket)
+  assert (await sync(worker_engine, make_worker, dataset_id)).status == JobStatus.succeeded
+
+  bucket.put("b.nc", spectral_netcdf(tmp_path, START + 86_400, [401.0, 402.0]))
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  assert job.result is not None and job.result["write"] == "all"
+  assert "Wrote all data, 4 time steps, as a file has wavelength values the dataset didn't have yet" in job.log
+  assert (await read_data(worker_engine, dataset_id))["wavelength"].values.tolist() == [400.0, 401.0, 402.0]
+
+
+async def test_known_wavelengths_dont_write_all_the_data_again(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", spectral_netcdf(tmp_path, START, [400.0, 401.0]))
+  dataset_id = await add_spectra(worker_engine, bucket)
+  assert (await sync(worker_engine, make_worker, dataset_id)).status == JobStatus.succeeded
+
+  bucket.put("b.nc", spectral_netcdf(tmp_path, START + 86_400, [400.0, 401.0]))  # the next day, the same spectrometer
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  assert job.result is not None and job.result["write"] == "from"
+  assert (await read_data(worker_engine, dataset_id))["rsr"].shape == (4, 2)
+
+
+async def test_repeated_wavelengths_fail_the_file(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", spectral_netcdf(tmp_path, START, [400.0, 401.0, 401.0]))
+  dataset_id = await add_spectra(worker_engine, bucket)
+
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.failed
+  assert job.error == (
+    "Nothing was built: 1 of 1 files failed the checks\n"
+    "- 1 of 1 files: axis variable 'wavelength' has the same value more than once: 401. Each value must occur once (a.nc)"
+  )
+
+
 # the repository and the database
 
 

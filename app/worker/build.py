@@ -14,7 +14,7 @@ from app.cast_store import expected_arrays, rewrite_casts, write_casts
 from app.datastore import SourceFile, Written, array_names, rewrite_region, write
 from app.enums import FeatureType, FileStatus
 from app.file_checks import FileCheck, check_file
-from app.file_reading import DEPTH_CF_NAME, PROFILE_TIME, axis_variable, time_variable
+from app.file_reading import DEPTH_CF_NAME, PROFILE_TIME, axis_noun, axis_variable, time_variable
 from app.models import Dataset, File, Parameter, Variable
 from app.schemas.variables import VariableCommon
 from app.storage import raw_dir
@@ -91,17 +91,20 @@ async def depth_parameter_id(context: JobContext) -> int | None:
 
 
 async def check_files(
-  context: JobContext, dataset: Dataset, variables: list[Variable], depth_variable: VariableCommon | None = None, profile: bool = False
+  context: JobContext, dataset: Dataset, variables: list[Variable], axis_variable: VariableCommon | None = None, profile: bool = False
 ) -> Checked:
   """
   Checks the files to build and records the outcome in the file index: a failing file is marked `failed` with its problems, a file
   that isn't NetCDF `ignored` (built datasets only), and a passing file stays `new` with the time range it covers and its depths.
-  `profile` for a profile dataset, whose `depth_variable` is its casts' depth coordinate. Reports progress from 0 to 1.
+  `axis_variable` is the dataset's second axis. Only a vertical one (a `timeSeriesProfile`'s) gives the file's depths, a `timeSeries`'s
+  axis (e.g. wavelength) doesn't. `profile` for a profile dataset, whose `axis_variable` is its casts' depth coordinate.
+  Reports progress from 0 to 1.
   """
   assert dataset.id is not None
 
   # If this dataset has never been built, check every archived file. Otherwise only the new files, as the others have already been checked and built
   strict = dataset.built_at is None
+  vertical = dataset.feature_type == FeatureType.time_series_profile
 
   async with context.session() as session:
     query = select(File.path).where(File.dataset_id == dataset.id)
@@ -116,7 +119,7 @@ async def check_files(
   checks: dict[str, FileCheck] = {}
   for done, path in enumerate(paths, start=1):
     # in a thread, so the event loop stays free and the worker sees cancel requests and timeouts while a big file is checked
-    checks[path] = await asyncio.to_thread(check_file, archive_path / path, variables, depth_variable, profile=profile)
+    checks[path] = await asyncio.to_thread(check_file, archive_path / path, variables, axis_variable, profile=profile, vertical=vertical)
     await context.progress(done / len(paths))
 
   failed = [path for path, check in checks.items() if not check.ok and (strict or not check.unsupported)]
@@ -124,7 +127,7 @@ async def check_files(
   checked = Checked(strict=strict, checks=checks, failed=failed, ignored=ignored)
 
   await _log(context, checked)
-  await _record(context, dataset.id, checked)
+  await _record(context, dataset.id, checked, vertical)
   return checked
 
 
@@ -197,7 +200,8 @@ def write_changes(
     ):
       build_everything_reason = "the dataset's variables changed"
     elif axis_var is not None and (store_axis is None or not np.array_equal(store_axis, axis)):
-      build_everything_reason = "a file has depths the dataset didn't have yet"
+      new_values = "depths" if axis_noun(feature_type) == "depth" else f"{axis_var.name} values"
+      build_everything_reason = f"a file has {new_values} the dataset didn't have yet"
 
   if build_everything_reason is not None:
     if not sources and not has_data:
@@ -301,7 +305,7 @@ def _axis_values(store_axis: np.ndarray | None, checked: Checked) -> np.ndarray:
   The second axis: the sorted union of the store's axis values and those of the files that passed the checks.
   Missing values (NaN) are left out.
   """
-  values = [np.asarray(check.depths, dtype="float64") for check in checked.checks.values() if check.ok and check.depths is not None]
+  values = [np.asarray(check.axis_values, dtype="float64") for check in checked.checks.values() if check.ok and check.axis_values is not None]
   if store_axis is not None:
     values.append(np.asarray(store_axis, dtype="float64"))
   axis = np.unique(np.concatenate(values)) if values else np.array([], dtype="float64")
@@ -342,8 +346,8 @@ async def _log(context: JobContext, checked: Checked) -> None:
   await context.log(f"{len(checked.passed)} files passed the checks, {len(checked.failed)} failed")
 
 
-async def _record(context: JobContext, dataset_id: int, checked: Checked) -> None:
-  """Updates the checked files in the index, in one transaction"""
+async def _record(context: JobContext, dataset_id: int, checked: Checked, vertical: bool) -> None:
+  """Updates the checked files in the index, in one transaction. Their axis values are their depths only if the axis is `vertical`."""
   async with context.session() as session:
     for path, check in checked.checks.items():
       if path in checked.ignored:
@@ -356,7 +360,7 @@ async def _record(context: JobContext, dataset_id: int, checked: Checked) -> Non
       values |= {
         "time_start": check.time_start,
         "time_end": check.time_end,
-        "depths": _file_depths(check),
+        "depths": _file_depths(check) if vertical else None,
         "depth_min": check.depth_min,
         "depth_max": check.depth_max,
       }
@@ -365,7 +369,7 @@ async def _record(context: JobContext, dataset_id: int, checked: Checked) -> Non
 
 
 def _file_depths(check: FileCheck) -> list[float] | None:
-  if check.depths is None:
+  if check.axis_values is None:
     return None
-  values = np.asarray(check.depths, dtype="float64")
+  values = np.asarray(check.axis_values, dtype="float64")
   return np.unique(values[np.isfinite(values)]).tolist()
