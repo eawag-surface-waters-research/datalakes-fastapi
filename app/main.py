@@ -29,7 +29,7 @@ def main(argv: list[str] | None = None) -> None:
     setup_observability()
     asyncio.run(run_worker(args.poll_interval, job_timeout=args.job_timeout or None))
   else:
-    uvicorn.run("app.api:app", host="127.0.0.1", port=8000, reload=True, server_header=False)
+    uvicorn.run("app.api:app", host="127.0.0.1", port=8000, reload=True, reload_dirs=["app"], server_header=False)
 
 
 if __name__ == "__main__":

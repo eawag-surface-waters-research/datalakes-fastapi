@@ -4,7 +4,7 @@ from datetime import datetime
 from pydantic import Field
 
 from app.enums import FeatureType, JobType
-from app.file_reading import DataError, cast_depth_variable, depth_variable
+from app.file_reading import DataError, axis_variable, cast_depth_variable
 from app.repos import BRANCH, clean_up, open_or_create_repo
 from app.worker.build import (
   FailedFile,
@@ -76,7 +76,7 @@ class SyncHandler(Handler[NoParams]):
       if profile:
         depth = cast_depth_variable(variables, await depth_parameter_id(context))  # the casts' depth coordinate
       else:
-        depth = depth_variable(variables, feature_type)  # a timeSeriesProfile's, whose values make up the depth axis
+        depth = axis_variable(variables, feature_type)  # the second axis (a timeSeriesProfile's depth), the union of the files' values
     except DataError as error:
       raise JobError(f"Dataset {context.dataset_id}'s variables don't fit a {feature_type}: {error}") from None
 

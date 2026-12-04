@@ -14,7 +14,7 @@ from app.cast_store import expected_arrays, rewrite_casts, write_casts
 from app.datastore import SourceFile, Written, array_names, rewrite_region, write
 from app.enums import FeatureType, FileStatus
 from app.file_checks import FileCheck, check_file
-from app.file_reading import DEPTH_CF_NAME, PROFILE_TIME, depth_variable, time_variable
+from app.file_reading import DEPTH_CF_NAME, PROFILE_TIME, axis_variable, time_variable
 from app.models import Dataset, File, Parameter, Variable
 from app.schemas.variables import VariableCommon
 from app.storage import raw_dir
@@ -166,7 +166,7 @@ def write_changes(
   """
   Writes the changed data into the session in the cheapest way possible:
   1. Everything, if `build_everything_reason` says why (e.g. the dataset was never written), if the store has no data, if the dataset's
-     variables differ from the store's, or if the files have depths the store's depth axis doesn't have.
+     variables differ from the store's, or if the files have axis values (e.g. depths) the store's second axis doesn't have.
   2. Otherwise, the `affected` time steps in place, if the files still have exactly the time steps the store has there.
   3. Otherwise, everything from the start of `affected` on.
 
@@ -176,46 +176,46 @@ def write_changes(
     return _write_cast_changes(session, sources, variables, affected, build_everything_reason)
 
   time_name = time_variable(variables).name
-  depth_var = depth_variable(variables, feature_type)
+  axis_var = axis_variable(variables, feature_type)
   current_var_names = array_names(session)
   has_data = time_name in current_var_names
 
-  store_depths = None
-  if has_data and depth_var is not None and depth_var.name in current_var_names:
-    store_depths = xr.open_zarr(session.store, consolidated=False, chunks=None)[depth_var.name].values
+  store_axis = None
+  if has_data and axis_var is not None and axis_var.name in current_var_names:
+    store_axis = xr.open_zarr(session.store, consolidated=False, chunks=None)[axis_var.name].values
 
-  depths = None if depth_var is None else _depth_axis(store_depths, checked)
+  axis = None if axis_var is None else _axis_values(store_axis, checked)
   expected_var_names = {
-    variable.name for variable in variables if variable.name != time_name and (depth_var is None or variable.name != depth_var.name)
+    variable.name for variable in variables if variable.name != time_name and (axis_var is None or variable.name != axis_var.name)
   }
 
   if build_everything_reason is None:
     if not has_data:
       build_everything_reason = "the store has no data yet"
     elif not expected_var_names <= current_var_names or current_var_names - expected_var_names - {time_name} - (
-      {depth_var.name} if depth_var else set()
+      {axis_var.name} if axis_var else set()
     ):
       build_everything_reason = "the dataset's variables changed"
-    elif depth_var is not None and (store_depths is None or not np.array_equal(store_depths, depths)):
+    elif axis_var is not None and (store_axis is None or not np.array_equal(store_axis, axis)):
       build_everything_reason = "a file has depths the dataset didn't have yet"
 
   if build_everything_reason is not None:
     if not sources and not has_data:
       return None  # nothing to write, the dataset has no data and no files
     # write everything
-    return Update(WriteMode.all, write(session, sources, variables, feature_type, depths), None, build_everything_reason)
+    return Update(WriteMode.all, write(session, sources, variables, feature_type, axis), None, build_everything_reason)
 
   if affected is None:
     return None
 
   start, end = affected
-  written = rewrite_region(session, sources, variables, feature_type, depths, start, end)  # rewrite the affected time steps in place if possible
+  written = rewrite_region(session, sources, variables, feature_type, axis, start, end)  # rewrite the affected time steps in place if possible
   if written is not None:
     # the changed files have the same time steps as before, so they were rewritten in place
     return Update(WriteMode.in_place, written, start, "the changed files have the same time steps as before")
 
   # could not rewrite in place, so everything from the first changed time step on is rewritten
-  written = write(session, sources, variables, feature_type, depths, start)
+  written = write(session, sources, variables, feature_type, axis, start)
   return Update(WriteMode.from_time, written, start, "the changed files add or remove time steps")
 
 
@@ -296,13 +296,16 @@ async def switch(
   return version
 
 
-def _depth_axis(store_depths: np.ndarray | None, checked: Checked) -> np.ndarray:
-  """The sorted union of the store's depths and those of the files that passed the checks. Missing depths (NaN) are left out."""
+def _axis_values(store_axis: np.ndarray | None, checked: Checked) -> np.ndarray:
+  """
+  The second axis: the sorted union of the store's axis values and those of the files that passed the checks.
+  Missing values (NaN) are left out.
+  """
   values = [np.asarray(check.depths, dtype="float64") for check in checked.checks.values() if check.ok and check.depths is not None]
-  if store_depths is not None:
-    values.append(np.asarray(store_depths, dtype="float64"))
-  depths = np.unique(np.concatenate(values)) if values else np.array([], dtype="float64")
-  return depths[np.isfinite(depths)]
+  if store_axis is not None:
+    values.append(np.asarray(store_axis, dtype="float64"))
+  axis = np.unique(np.concatenate(values)) if values else np.array([], dtype="float64")
+  return axis[np.isfinite(axis)]
 
 
 def file_error(check: FileCheck) -> str:
