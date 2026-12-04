@@ -79,7 +79,9 @@ async def list_jobs(session: SessionDep, status: StatusFilter = None, type: Type
   - `fetch`: copy new and changed files from the source and drop removed ones. Nothing is processed.
   - `sync`: a fetch, then process the new and changed files.
   - `rebuild`: rebuild a dataset's Zarr stores from its archived files.
-  - `export`: prepare a large download.
+  - `export`: zip a dataset's original files for a period and upload them to S3. Queued by `POST /exports`.
+  - `cleanup`: delete the files of a deleted dataset. Queued by `DELETE /datasets/{dataset_id}`. Its `dataset_id` is `null`, as the dataset is gone; the deleted dataset's ID is in `params`.
+  - `export_cleanup`: delete expired exports from S3. Queued by `POST /exports/cleanup`. Its `dataset_id` is `null`.
 
   **Access:** owner.
   """

@@ -9,7 +9,10 @@ from app.sql import TIMESTAMPTZ, created_at_field, enum_type
 
 
 class Export(ExportBase, table=True):
-  """A large download prepared by the worker. The ID is a hash of the dataset, its version and the query."""
+  """
+  A zip of a dataset's original files, prepared by the worker and stored in the export bucket.
+  The ID is a hash of the dataset, its version, and the period or the file IDs.
+  """
 
   __tablename__ = "exports"  # type: ignore[assignment]
   id: str = Field(primary_key=True)
@@ -18,8 +21,10 @@ class Export(ExportBase, table=True):
   status: ExportStatus = Field(
     default=ExportStatus.queued, index=True, sa_type=enum_type(ExportStatus, "export_status"), sa_column_kwargs={"server_default": "queued"}
   )
+  file_count: int | None = None
   size: int | None = Field(default=None, sa_type=sa.BigInteger)
-  path: str | None = None
+  key: str | None = Field(default=None, sa_type=sa.Text)  # object key of the zip in the export bucket
+  presigned_url: str | None = Field(default=None, sa_type=sa.Text)  # temporary link to the zip, valid until `expires_at`
   job_id: int | None = Field(default=None, foreign_key="jobs.id", ondelete="SET NULL", index=True)
   error: str | None = Field(default=None, sa_type=sa.Text)
   created_at: datetime | None = created_at_field()

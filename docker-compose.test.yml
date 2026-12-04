@@ -2,6 +2,7 @@
 # - public: anonymous reads allowed
 # - private: exists, but anonymous reads are denied
 # - missing: doesn't exist, but anonymous reads are allowed, so listing it gives "not found"
+# - exports: empty, only the admin identity can read and write it
 services:
   s3:
     image: chrislusf/seaweedfs:4.56
@@ -23,4 +24,11 @@ services:
         condition: service_healthy
     volumes:
       - ./app/tests/s3/buckets:/buckets:ro
-    command: ["copy", "/buckets", ":s3,provider=Other,access_key_id=test-admin,secret_access_key=test-admin-secret,endpoint='http://s3:8333':"]
+    environment:
+      RCLONE_CONFIG_SEED_TYPE: s3
+      RCLONE_CONFIG_SEED_PROVIDER: Other
+      RCLONE_CONFIG_SEED_ACCESS_KEY_ID: test-admin
+      RCLONE_CONFIG_SEED_SECRET_ACCESS_KEY: test-admin-secret
+      RCLONE_CONFIG_SEED_ENDPOINT: http://s3:8333
+    entrypoint: ["sh", "-c"]
+    command: ["rclone mkdir seed:exports && rclone copy /buckets seed:"]
