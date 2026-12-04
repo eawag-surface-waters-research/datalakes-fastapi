@@ -204,6 +204,20 @@ async def get_dataset(dataset_id: int, session: SessionDep, expand: Expand = Tru
   summary="Update a dataset",
   responses={
     404: {"model": ErrorResponse, "description": "The dataset doesn't exist."},
+    409: {
+      "model": ErrorResponse,
+      "description": "The change conflicts with the dataset's data: it changes the `feature_type` of a dataset that has been built, "
+      "or while a fetch, sync or rebuild of it is queued or running.",
+      "content": {
+        "application/json": {
+          "example": {
+            "detail": "Dataset 505 has been built as a timeSeries, so its feature_type can't be changed. "
+            "Delete it and create it again with the new feature_type",
+            "code": "feature_type_fixed",
+          }
+        }
+      },
+    },
     422: {
       "model": ErrorResponse,
       "description": "The change is invalid, e.g. it changes `kind`, removes a link dataset's `external_url`, or points to a site that doesn't exist.",
@@ -228,6 +242,7 @@ async def update_dataset(
 
   - `kind` can't be changed.
   - `status` can't be `null`.
+  - `feature_type` can't be changed once the dataset has been built.
 
   The response has the IDs of the site, contact person, organisation and license only.
 
@@ -245,6 +260,15 @@ async def update_dataset(
       raise ApiError(422, "validation_error", "external_url: Only a link dataset can have an external_url")
 
   await check_references(session, data, REFERENCES)
+  if "feature_type" in changes and changes["feature_type"] != dataset.feature_type:
+    if dataset.built_at is not None:
+      raise ApiError(
+        409,
+        "feature_type_fixed",
+        f"Dataset {dataset_id} has been built as a {dataset.feature_type}, so its feature_type can't be changed. "
+        "Delete it and create it again with the new feature_type",
+      )
+    await ensure_no_active_job(session, dataset_id)  # a first build reads the feature type
 
   changed = {field: value for field, value in changes.items() if getattr(dataset, field) != value}
   if changed:
