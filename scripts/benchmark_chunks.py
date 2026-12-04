@@ -3,7 +3,7 @@ Benchmarks chunk layouts of the Icechunk stores on real datasets.
 
 Each built dataset's current store (`filesystem/icechunk/{id}`, branch `main`) is the source. For every chunk configuration it is
 written again into `filesystem/_bench/{id}/{config}` the way the app writes it (yearly batches, then appends and a region rewrite),
-and then read back through `app.reading`. Results go to CSV files in `docs/benchmarks/chunk_sizes/`.
+and then read back through `app.reading`. Results go to CSV files in `docs/benchmarks/chunk_sizes/`, or in `$BENCH_RESULTS`.
 
 Usage:
   uv run python -m scripts.benchmark_chunks build [--datasets 448 459] [--configs A C]
@@ -41,7 +41,8 @@ ic.set_logs_filter("error")
 
 KiB, MiB = 1024, 1024 * 1024
 BENCH_DIR = filesystem_root() / "_bench"
-RESULTS_DIR = Path(__file__).resolve().parent.parent / "docs" / "benchmarks" / "chunk_sizes"
+# results of another machine go to their own folder, e.g. BENCH_RESULTS=docs/benchmarks/chunk_sizes_aws
+RESULTS_DIR = Path(os.getenv("BENCH_RESULTS", Path(__file__).resolve().parent.parent / "docs" / "benchmarks" / "chunk_sizes")).resolve()
 CAST_CHUNK = TIME_CHUNK_BYTES // 8  # arrays on `profile` are read whole, so they keep one chunk size in every configuration
 TIME = "time"
 SEED = 42
