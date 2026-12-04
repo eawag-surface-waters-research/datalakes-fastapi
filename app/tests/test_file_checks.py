@@ -113,7 +113,7 @@ def test_a_single_time_step_or_depth_is_fine(tmp_path):
     {"temp": (("time", "depth"), np.ones((1, 1)), {"units": "degC"})},
     coords={"time": ("time", TIMES[:1], {"units": UNIX_UNITS}), "depth": ("depth", [0.5], {"units": "m"})},
   )
-  assert check_file(write(tmp_path, ds), VARIABLES, depth_variable=VARIABLES[1]).ok
+  assert check_file(write(tmp_path, ds), VARIABLES, axis_variable=VARIABLES[1]).ok
 
 
 @pytest.mark.parametrize(
@@ -201,22 +201,53 @@ def test_a_file_collects_every_problem(tmp_path):
 
 def test_depths_are_recorded_for_the_depth_variable(tmp_path):
   path = write(tmp_path, dataset())
-  assert check_file(path, VARIABLES).depths is None  # without a depth variable, e.g. for a timeSeries
-  assert check_file(path, VARIABLES, VARIABLES[1]).depths == (0.5, 1.0)
+  assert check_file(path, VARIABLES).axis_values is None  # without a depth variable, e.g. for a timeSeries
+  assert check_file(path, VARIABLES, VARIABLES[1]).axis_values == (0.5, 1.0)
 
 
 def test_missing_depths_are_nan(tmp_path):
   ds = dataset().assign_coords(depth=("depth", [0.5, -999.0], {"units": "m", "missing_value": -999.0}))
   check = check_file(write(tmp_path, ds), VARIABLES, VARIABLES[1])
   assert check.ok
-  assert np.array_equal(check.depths, [0.5, np.nan], equal_nan=True)
+  assert np.array_equal(check.axis_values, [0.5, np.nan], equal_nan=True)
 
 
 def test_repeated_depths(tmp_path):
   ds = dataset().assign_coords(depth=("depth", [1.0, 1.0], {"units": "m"}))
   check = check_file(write(tmp_path, ds), VARIABLES, VARIABLES[1])
-  assert codes(check) == [ProblemCode.duplicate_depths]
+  assert codes(check) == [ProblemCode.duplicate_axis_values]
   assert check.problems[0].message == "L2_202410.nc: depth variable 'depth' has the same value more than once: 1. Each depth must occur once"
+
+
+def spectra(wavelengths) -> xr.Dataset:
+  return xr.Dataset(
+    {"rsr": (("wavelength", "time"), np.ones((len(wavelengths), 3)), {"units": "1/sr"})},
+    coords={"time": ("time", TIMES, {"units": UNIX_UNITS}), "wavelength": ("wavelength", np.asarray(wavelengths, dtype="float64"), {"units": "nm"})},
+  )
+
+
+SPECTRAL_VARIABLES = [
+  variable("time", role=VariableRole.time),
+  variable("wavelength", role=VariableRole.coordinate, dimensions=["wavelength"], unit="nm"),
+  variable("rsr", dimensions=["wavelength", "time"], unit="1/sr"),
+]
+
+
+def test_wavelengths_are_recorded_but_arent_depths(tmp_path):
+  check = check_file(write(tmp_path, spectra([400.0, 401.0])), SPECTRAL_VARIABLES, SPECTRAL_VARIABLES[1], vertical=False)
+  assert check.ok
+  assert check.axis_values == (400.0, 401.0)
+  assert (check.depth_min, check.depth_max) == (None, None)
+
+
+def test_repeated_wavelengths(tmp_path):
+  check = check_file(write(tmp_path, spectra([400.0, 400.0])), SPECTRAL_VARIABLES, SPECTRAL_VARIABLES[1], vertical=False)
+  assert codes(check) == [ProblemCode.duplicate_axis_values]
+  assert check.problems[0].message == "L2_202410.nc: axis variable 'wavelength' has the same value more than once: 400. Each value must occur once"
+
+
+def test_a_single_wavelength_is_fine(tmp_path):
+  assert check_file(write(tmp_path, spectra([400.0])), SPECTRAL_VARIABLES, SPECTRAL_VARIABLES[1], vertical=False).ok
 
 
 def test_repeated_missing_depths_are_fine(tmp_path):
@@ -252,7 +283,7 @@ def test_cast_may_repeat_depths_and_records_its_depth_range(tmp_path):
   check = check_file(path, CAST_VARIABLES, CAST_VARIABLES[1], profile=True)
   assert check.ok, check.problems
   assert (check.depth_min, check.depth_max) == (0.5, 1.5)
-  assert check.depths is None
+  assert check.axis_values is None
   assert check.time_start == datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC)
   assert check.time_end == datetime(2023, 11, 14, 22, 13, 25, tzinfo=UTC)
 
@@ -265,7 +296,7 @@ def test_cast_without_a_valid_depth_has_no_depth_range(tmp_path):
 
 def test_time_series_profile_records_its_depth_range(tmp_path):
   check = check_file(write(tmp_path, dataset()), VARIABLES, VARIABLES[1])
-  assert check.depths == (0.5, 1.0)
+  assert check.axis_values == (0.5, 1.0)
   assert (check.depth_min, check.depth_max) == (0.5, 1.0)
 
 

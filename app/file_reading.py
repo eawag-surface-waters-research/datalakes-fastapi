@@ -70,7 +70,8 @@ def read_file(path: Path, variables: Sequence[VariableCommon], feature_type: Fea
       axis = ds.variables[axis_var.source_name]
       if axis.ndim != 1 or axis.dims[0] == time_dim:
         raise DataError(
-          f"{path.name}: depth variable '{axis_var.source_name}' has dimensions ({_dims(axis)}), a {feature_type} needs one other than time"
+          f"{path.name}: {axis_noun(feature_type)} variable '{axis_var.source_name}' has dimensions ({_dims(axis)}), "
+          f"a {feature_type} needs one other than time"
         )
       axis_dim = axis.dims[0]
 
@@ -117,24 +118,38 @@ def axis_variable(variables: Sequence[VariableCommon], feature_type: FeatureType
   """
   The second axis of a dataset whose data is on time and one other dimension: the one coordinate variable on a single dimension
   other than time's. Its values make up the store's second axis, the union of the files' values.
-  For a `timeSeriesProfile` it's the depth axis. `None` for a `timeSeries`.
+  - `timeSeriesProfile`: the depth axis, which it must have.
+  - `timeSeries`: an optional axis that isn't vertical, e.g. the wavelength of spectra. `None` if it has none.
+  - `profile`: `None`.
   """
-  if feature_type != FeatureType.time_series_profile:
+  if feature_type not in SUPPORTED_FEATURE_TYPES:
     return None
 
   time_dims = time_variable(variables).dimensions
-  depths = [
+  axes = [
     variable
     for variable in variables
     if variable.role == VariableRole.coordinate and len(variable.dimensions) == 1 and variable.dimensions != time_dims
   ]
+  found = f": {', '.join(variable.name for variable in axes)}" if axes else ""
 
-  if len(depths) != 1:
-    found = f": {', '.join(variable.name for variable in depths)}" if depths else ""
+  if feature_type == FeatureType.time_series:
+    if len(axes) > 1:
+      raise DataError(
+        f"a timeSeries can have at most one coordinate variable on a dimension other than time, e.g. wavelength(wavelength), the dataset has {len(axes)}{found}"
+      )
+    return axes[0] if axes else None
+
+  if len(axes) != 1:
     raise DataError(
-      f"a timeSeriesProfile needs exactly one coordinate variable on its depth dimension, e.g. depth(depth), the dataset has {len(depths)}{found}"
+      f"a timeSeriesProfile needs exactly one coordinate variable on its depth dimension, e.g. depth(depth), the dataset has {len(axes)}{found}"
     )
-  return depths[0]
+  return axes[0]
+
+
+def axis_noun(feature_type: FeatureType) -> str:
+  """How messages name the second axis: `depth` for a `timeSeriesProfile`, `axis` otherwise."""
+  return "depth" if feature_type == FeatureType.time_series_profile else "axis"
 
 
 def depth_variable(variables: Sequence[VariableCommon], feature_type: FeatureType) -> VariableCommon | None:
@@ -208,9 +223,9 @@ def read_cast(path: Path, variables: Sequence[VariableCommon]) -> Cast:
   )
 
 
-def decode_depths(var: xr.Variable, variable: VariableCommon) -> np.ndarray:
+def decode_values(var: xr.Variable, variable: VariableCommon) -> np.ndarray:
   """
-  The depth values as `float64`, with the variable's `decoding` applied. Missing values are NaN.
+  A coordinate's values (e.g. depths) as `float64`, with the variable's `decoding` applied. Missing values are NaN.
   """
   decoded = decode_cf_variable(variable.source_name, var, mask_and_scale=True, decode_times=False, decode_timedelta=False)
   return _apply_decoding(np.asarray(decoded.values, dtype="float64"), variable.decoding)

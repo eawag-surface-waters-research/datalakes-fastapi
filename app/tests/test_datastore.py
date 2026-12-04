@@ -15,6 +15,7 @@ from app.tests.test_file_reading import (
   NEW_YEAR_2024,
   PROFILE_TEMPERATURE,
   PROFILE_VARIABLES,
+  SPECTRAL_VARIABLES,
   TEMPERATURE,
   TIME,
   TS,
@@ -22,6 +23,7 @@ from app.tests.test_file_reading import (
   VARIABLES,
   netcdf,
   profile_netcdf,
+  spectral_netcdf,
   utc,
 )
 
@@ -303,3 +305,61 @@ def test_profile_depths_that_arent_on_the_axis_fail(filesystem):
   repo = open_or_create_repo(1)
   with pytest.raises(DataError, match="a.nc: has depths that aren't on the dataset's depth axis: 5. Rebuild the dataset"):
     write(repo.writable_session(BRANCH), [a], PROFILE_VARIABLES, TSP, np.array([1.0]))
+
+
+# a timeSeries with an axis that isn't vertical, e.g. the wavelength of spectra
+
+
+def spectrum(path: Path, first_hour: int, wavelengths, values) -> SourceFile:
+  times = [NEW_YEAR_2024 + (first_hour + i) * HOUR for i in range(len(values))]
+  return source(spectral_netcdf(path, times, wavelengths, values), SPECTRAL_VARIABLES, TS)
+
+
+def test_spectra_are_joined_on_all_wavelengths(filesystem):
+  a = spectrum(filesystem / "a.nc", 0, [400.0, 401.0], [[1.0, 2.0]])
+  b = spectrum(filesystem / "b.nc", 1, [401.0, 402.0], [[20.0, 30.0]])
+
+  repo, _, written = commit(1, [a, b], SPECTRAL_VARIABLES, TS, np.array([400.0, 401.0, 402.0]))
+  assert (written.depth_min, written.depth_max) == (None, None)  # wavelengths aren't depths
+
+  ds = load(repo)
+  assert ds["rsr"].dims == ("time", "wavelength")
+  assert ds["wavelength"].values.tolist() == [400.0, 401.0, 402.0]
+  assert ds["wavelength"].attrs == {"units": "nm"}
+  assert np.array_equal(ds["rsr"].values, [[1.0, 2.0, np.nan], [np.nan, 20.0, 30.0]], equal_nan=True)
+
+
+def test_spectra_chunks_hold_the_whole_spectrum(filesystem):
+  a = spectrum(filesystem / "a.nc", 0, [400.0, 401.0, 402.0], [[1.0, 2.0, 3.0]])
+  repo, _, _ = commit(1, [a], SPECTRAL_VARIABLES, TS, np.array([400.0, 401.0, 402.0]))
+
+  group = zarr.open_group(repo.readonly_session(BRANCH).store, mode="r")
+  assert group["rsr"].chunks == (datastore.CHUNK_BYTES // (8 * 3), 3)
+
+
+def test_spectra_rewritten_in_place_keep_the_wavelengths(filesystem, small_chunks):
+  wavelengths = np.array([400.0, 401.0])
+  a = spectrum(filesystem / "a.nc", 0, [400.0, 401.0], [[1.0, 2.0], [3.0, 4.0]])
+  repo, before, _ = commit(1, [a], SPECTRAL_VARIABLES, TS, wavelengths)
+
+  a = spectrum(filesystem / "a.nc", 0, [400.0, 401.0], [[10.0, 20.0], [30.0, 40.0]])  # corrected values, same time steps
+  session = repo.writable_session(BRANCH)
+  assert rewrite_region(session, [a], SPECTRAL_VARIABLES, TS, wavelengths, a.time_start, a.time_end) is not None
+  after = session.commit("rewrite")
+
+  assert "wavelength" not in changed_chunks(repo, before, after)
+  assert load(repo)["rsr"].values.tolist() == [[10.0, 20.0], [30.0, 40.0]]
+
+
+def test_wavelengths_that_arent_on_the_axis_fail(filesystem):
+  a = spectrum(filesystem / "a.nc", 0, [400.0, 401.0], [[1.0, 2.0]])
+  repo = open_or_create_repo(1)
+  with pytest.raises(DataError, match="a.nc: has wavelength values that aren't on the dataset's axis: 401. Rebuild the dataset"):
+    write(repo.writable_session(BRANCH), [a], SPECTRAL_VARIABLES, TS, np.array([400.0]))
+
+
+def test_wavelengths_that_repeat_fail(filesystem):
+  a = spectrum(filesystem / "a.nc", 0, [400.0, 400.0], [[1.0, 2.0]])
+  repo = open_or_create_repo(1)
+  with pytest.raises(DataError, match="a.nc: the axis variable 'wavelength' has the same value more than once"):
+    write(repo.writable_session(BRANCH), [a], SPECTRAL_VARIABLES, TS, np.array([400.0]))

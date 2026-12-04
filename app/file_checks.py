@@ -3,11 +3,11 @@ Checks an archived file against the dataset's variables before it's processed.
 The variables are the schema every file must match:
 - The file is NetCDF (`.nc`) and can be opened
 - It has every variable's `source_name`, with the declared dimensions
-- No variable is on a dimension of length 1 other than the time and depth dimensions, e.g. temp(time, site) with a single site
+- No variable is on a dimension of length 1 other than the time dimension and the second axis (e.g. depth), e.g. temp(time, site) with a single site
 - Where the variable has a `unit`, the file's `units` attribute is the same string, apart from surrounding whitespace. If `units` is a list, its first value counts.
 - Time variables have CF units, e.g. `seconds since 1970-01-01 00:00:00`, and their values decode.
-- The depth variable of a `timeSeriesProfile` has no value twice. Missing depths (NaN after decoding) don't count.
-  A `profile`'s depth coordinate may repeat values, as a cast goes down and up again.
+- The second axis (a `timeSeriesProfile`'s depth, or a `timeSeries`'s axis such as wavelength) has no value twice.
+  Missing values (NaN after decoding) don't count. A `profile`'s depth coordinate may repeat values, as a cast goes down and up again.
 
 A file collects all its problems.
 Variables in the file that the dataset doesn't use are allowed, but they're named in a warning.
@@ -25,7 +25,7 @@ import xarray as xr
 from xarray.coding.times import decode_cf_datetime
 
 from app.enums import VariableRole
-from app.file_reading import decode_depths, units_attribute
+from app.file_reading import decode_values, units_attribute
 from app.inspection import CF_TIME_UNITS_PATTERN, utc_datetime
 from app.schemas.variables import VariableCommon
 
@@ -40,7 +40,9 @@ class ProblemCode(StrEnum):
   unnecessary_dimension = "unnecessary_dimension"  # a dimension of length 1 that isn't time or depth, e.g. a single site
   unit_mismatch = "unit_mismatch"
   invalid_time_units = "invalid_time_units"
-  duplicate_depths = "duplicate_depths"  # a depth value that occurs more than once, so the file's values can't be put on the depth axis
+  duplicate_axis_values = (
+    "duplicate_axis_values"  # an axis value (e.g. a depth) that occurs more than once, so the file's values can't be put on the axis
+  )
 
 
 @dataclass(frozen=True)
@@ -64,8 +66,8 @@ class FileCheck:
   warnings: list[str] = field(default_factory=list)
   time_start: datetime | None = None  # the time the file covers, from its time variable. `None` if it can't be decoded
   time_end: datetime | None = None
-  depths: tuple[float, ...] | None = None  # a timeSeriesProfile's: the decoded values of the depth variable, if it's 1-D. NaN where missing
-  depth_min: float | None = None  # the range of the depth variable's valid values, if one was given. `None` if it has none
+  axis_values: tuple[float, ...] | None = None  # the decoded values of the second axis (e.g. depth), if it's 1-D. NaN where missing
+  depth_min: float | None = None  # the range of the depth variable's valid values, if it has a vertical one. `None` otherwise
   depth_max: float | None = None
 
   @property
@@ -78,12 +80,21 @@ class FileCheck:
     return any(problem.code == ProblemCode.unsupported_format for problem in self.problems)
 
 
-def check_file(path: Path, variables: Sequence[VariableCommon], depth_variable: VariableCommon | None = None, *, profile: bool = False) -> FileCheck:
+def check_file(
+  path: Path,
+  variables: Sequence[VariableCommon],
+  axis_variable: VariableCommon | None = None,
+  *,
+  profile: bool = False,
+  vertical: bool = True,
+) -> FileCheck:
   """
-  Checks the file at `path` against the dataset's variables. With a `depth_variable`, the range of its values is recorded in
-  `depth_min` and `depth_max`. For a `timeSeriesProfile` (not `profile`), its values are also recorded in `depths`, as the
-  dataset's depth axis is the union of the depths of its files, and must not repeat.
-  For a `profile` (one cast per file), the depth variable is the cast's depth coordinate, whose values may repeat.
+  Checks the file at `path` against the dataset's variables.
+  - `axis_variable`: the dataset's second axis. Its values are recorded in `axis_values`, as the dataset's axis is the union of the
+    values of its files, and must not repeat.
+  - `vertical`: the axis is a depth (a `timeSeriesProfile`'s), so the range of its values is also recorded in `depth_min` and `depth_max`.
+    Not for a `timeSeries`'s axis, e.g. wavelength.
+  - `profile` (one cast per file): `axis_variable` is the cast's depth coordinate. Only its range is recorded, and its values may repeat.
   """
   check = FileCheck()
 
@@ -104,8 +115,8 @@ def check_file(path: Path, variables: Sequence[VariableCommon], depth_variable: 
     return check
 
   with ds:
-    # a file may have a single time step or a single depth, but no other dimension of length 1
-    allowed = {dim for variable in variables if variable.role == VariableRole.time or variable is depth_variable for dim in variable.dimensions}
+    # a file may have a single time step or a single value on its second axis, but no other dimension of length 1
+    allowed = {dim for variable in variables if variable.role == VariableRole.time or variable is axis_variable for dim in variable.dimensions}
 
     for variable in variables:
       label = _label(variable)
@@ -124,13 +135,13 @@ def check_file(path: Path, variables: Sequence[VariableCommon], depth_variable: 
       _check_dimensions(path.name, variable, var, check)
       _check_unnecessary_dimensions(path.name, variable, var, allowed, check)
 
-      if variable is depth_variable and var.ndim == 1:
-        depths = decode_depths(var, variable)
-        if np.isfinite(depths).any():
-          check.depth_min, check.depth_max = float(np.nanmin(depths)), float(np.nanmax(depths))
+      if variable is axis_variable and var.ndim == 1:
+        values = decode_values(var, variable)
+        if (vertical or profile) and np.isfinite(values).any():
+          check.depth_min, check.depth_max = float(np.nanmin(values)), float(np.nanmax(values))
         if not profile:
-          check.depths = tuple(float(value) for value in depths)
-          _check_unique_depths(path.name, variable, check.depths, check)
+          check.axis_values = tuple(float(value) for value in values)
+          _check_unique_axis_values(path.name, variable, check.axis_values, check, vertical)
       if variable.role == VariableRole.time:
         _check_time(path.name, variable, var, check)
       elif variable.unit is not None:
@@ -177,8 +188,8 @@ def _check_unnecessary_dimensions(name: str, variable: VariableCommon, var: xr.V
     )
 
 
-def _check_unique_depths(name: str, variable: VariableCommon, depths: tuple[float, ...], check: FileCheck) -> None:
-  values = np.asarray(depths)
+def _check_unique_axis_values(name: str, variable: VariableCommon, axis_values: tuple[float, ...], check: FileCheck, vertical: bool) -> None:
+  values = np.asarray(axis_values)
   values = values[np.isfinite(values)]
   unique, counts = np.unique(values, return_counts=True)
   repeated = unique[counts > 1]
@@ -186,10 +197,10 @@ def _check_unique_depths(name: str, variable: VariableCommon, depths: tuple[floa
   if repeated.size:
     check.problems.append(
       Problem(
-        ProblemCode.duplicate_depths,
+        ProblemCode.duplicate_axis_values,
         name,
-        f"depth variable '{variable.source_name}'{_label(variable)} has the same value more than once: "
-        f"{', '.join(f'{value:g}' for value in repeated)}. Each depth must occur once",
+        f"{'depth' if vertical else 'axis'} variable '{variable.source_name}'{_label(variable)} has the same value more than once: "
+        f"{', '.join(f'{value:g}' for value in repeated)}. Each {'depth' if vertical else 'value'} must occur once",
         variable.name,
       )
     )
