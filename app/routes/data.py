@@ -14,7 +14,7 @@ from app.database import SessionDep
 from app.depth_periods import DepthPeriod, FileDepths, depth_periods
 from app.enums import DataFormat, DatasetKind, FeatureType, FileStatus, VariableRole
 from app.errors import ApiError, ErrorResponse, not_found
-from app.file_reading import DEPTH_CF_NAME, SAMPLE_DIM, DataError, cast_depth_variable, depth_variable
+from app.file_reading import DEPTH_CF_NAME, SAMPLE_DIM, DataError, axis_variable, cast_depth_variable, depth_variable
 from app.inspection import utc_datetime
 from app.models import Dataset, File, Parameter, Variable
 from app.openapi import PUBLIC_TAG
@@ -138,6 +138,22 @@ DepthMax = Annotated[
   float | None,
   Query(ge=0, description="Deepest depth to return, in metres, inclusive. Only for datasets with depth.", examples=[10]),
 ]
+AxisMin = Annotated[
+  float | None,
+  Query(
+    description="Smallest value to return on the dataset's axis besides time, in its unit, inclusive. "
+    "Only for `timeSeries` datasets with such an axis, e.g. the wavelength of spectra. Depths are selected with `depth_min`.",
+    examples=[400],
+  ),
+]
+AxisMax = Annotated[
+  float | None,
+  Query(
+    description="Largest value to return on the dataset's axis besides time, in its unit, inclusive. "
+    "Only for `timeSeries` datasets with such an axis, e.g. the wavelength of spectra. Depths are selected with `depth_max`.",
+    examples=[700],
+  ),
+]
 Mask = Annotated[
   bool,
   Query(description="Replace the values flagged as bad with `null`."),
@@ -180,7 +196,8 @@ IfNoneMatch = Annotated[
     400: {
       "model": ErrorResponse,
       "description": "The request makes no sense for this dataset, e.g. `start` is after `end`, a variable it doesn't have, "
-      "a depth range for a dataset without depth, `format=csv` for a `timeSeriesProfile`, `nearest`, `before` or `after` for a dataset that "
+      "a depth range for a dataset without depth, an axis range for a dataset without an axis besides time and depth, "
+      "`format=csv` for a `timeSeriesProfile` or a `timeSeries` with an axis, `nearest`, `before` or `after` for a dataset that "
       "isn't a `profile`, or `start` and `end` for one that is.",
     },
     404: {
@@ -197,6 +214,8 @@ async def get_data(
   end: DataEnd = None,
   depth_min: DepthMin = None,
   depth_max: DepthMax = None,
+  axis_min: AxisMin = None,
+  axis_max: AxisMax = None,
   nearest: Nearest = None,
   before: Before = None,
   after: After = None,
@@ -208,7 +227,9 @@ async def get_data(
   Returns a dataset's values for a time range, a depth range and a set of variables. The dataset's `version` is in the body and in the
   `ETag` header.
 
-  - `timeSeries`: variables have the dimension `time`.
+  - `timeSeries`: variables have the dimension `time`. A `timeSeries` can have one axis besides time that isn't vertical, e.g. the
+    wavelength of spectra. The axis is a coordinate, and `axis_min` and `axis_max` select a range of it. Where a file didn't have a value of the axis, the
+    values are `null`.
   - `timeSeriesProfile`: variables have the dimensions `time` and `depth`, or only `time` (e.g. a surface temperature). The depths can
     change over time, so instead of `coordinates` and `variables`, the response has
     `blocks`: one per period of constant depths that the time range touches, in time order. Each block has `coordinates` and
@@ -228,12 +249,12 @@ async def get_data(
   2. the header, the document as UTF-8 JSON, padded with spaces so that what follows starts at a multiple of 8 bytes;
   3. the values of each coordinate and variable, little-endian, at its `offset` from the end of the header, each at a multiple of 8.
 
-  Times are `float64` milliseconds since 1970-01-01 UTC, depths `float64`, and all variables `float32`, with
+  Times are `float64` milliseconds since 1970-01-01 UTC, depths and other axes `float64`, and all variables `float32`, with
   NaN for missing values.
 
   **CSV format** (`format=csv`, media type `text/csv`): one row per time (or per sample of a cast), with a column for each coordinate
   and each variable, named after it. Units aren't in the CSV: they're in the JSON. Times are as in the JSON, and a missing value is
-  an empty field. Only for `timeSeries` and `profile` datasets.
+  an empty field. Only for `timeSeries` (without an axis besides time) and `profile` datasets.
 
   - **Drafts:** their data can be read like any other.
   - **Link datasets** have no data here (404 with code `link_dataset`). Their data is at their `external_url`.
@@ -248,6 +269,7 @@ async def get_data(
   if dataset.snapshot_id is None or dataset.time_start is None or dataset.time_end is None:
     raise ApiError(404, "no_data", f"Dataset {dataset_id} has no data yet. Sync it first.")
   if dataset.feature_type == FeatureType.profile:
+    check_axis_range(dataset_id, None, axis_min, axis_max)
     return await cast_data(session, dataset, variables, start, end, nearest, before, after, depth_min, depth_max, mask, format, if_none_match)
   if nearest is not None or before is not None or after is not None:
     raise ApiError(
@@ -264,10 +286,29 @@ async def get_data(
 
   start_time, end_time = parse_time_range(start, end)
   dataset_variables = list((await session.exec(select(Variable).where(Variable.dataset_id == dataset_id).order_by(col(Variable.id)))).all())
+
   time_variable = next(variable for variable in dataset_variables if variable.role == VariableRole.time)
-  depth = depth_variable(dataset_variables, dataset.feature_type)
+  feature_type = dataset.feature_type
+  if feature_type is None:  # e.g. removed after the data was written
+    raise ApiError(409, "no_feature_type", f"Dataset {dataset_id} has no feature_type, so its data can't be read. Set it and sync it again.")
+
+  try:
+    axis = axis_variable(dataset_variables, feature_type)  # the second axis: a timeSeriesProfile's depth, or e.g. a wavelength
+  except DataError as error:
+    raise ApiError(409, "invalid_variables", f"Dataset {dataset_id}'s variables don't fit a {feature_type}: {error}") from None
+
+  depth = depth_variable(dataset_variables, feature_type)  # the axis, if it's vertical
   check_depth_range(dataset_id, depth, depth_min, depth_max)
-  coordinates = [variable for variable in (time_variable, depth) if variable is not None]
+  check_axis_range(dataset_id, axis if depth is None else None, axis_min, axis_max)
+
+  if format == DataFormat.csv and axis is not None:
+    raise ApiError(
+      400,
+      "format_not_supported",
+      f"Dataset {dataset_id} has the axis '{axis.name}' besides time. CSV is only for timeSeries without one, and for profile datasets.",
+    )
+  axis_range = (depth_min, depth_max) if depth is not None else (axis_min, axis_max)
+  coordinates = [variable for variable in (time_variable, axis) if variable is not None]
   selected = select_variables(dataset_id, [variable for variable in dataset_variables if variable not in coordinates], variables)
 
   etag = f'"{dataset_id}-v{dataset.version}"'
@@ -287,6 +328,8 @@ async def get_data(
       "end": iso_time(answered_end),
       "depth_min": depth_min,
       "depth_max": depth_max,
+      "axis_min": axis_min,
+      "axis_max": axis_max,
       "mask": mask,
     },
   }
@@ -297,15 +340,16 @@ async def get_data(
       variable.name: {
         "parameter": parameter,
         "unit": variable.unit,
-        "dimensions": [time_variable.name, depth.name] if has_depth(variable, depth) else [time_variable.name],
+        "dimensions": [time_variable.name, axis.name] if axis is not None and has_axis(variable, axis) else [time_variable.name],
         "flag_for": variable.flag_for,
         "values": None,
       }
       for variable, parameter in zip(selected, parameters, strict=True)
     },
   }
-  if depth is not None:
-    section["coordinates"][depth.name] = {"unit": depth.unit, "dimensions": [depth.name], "values": None}
+  if axis is not None:
+    section["coordinates"][axis.name] = {"unit": axis.unit, "dimensions": [axis.name], "values": None}
+  # a timeSeriesProfile's depths can change over time, so its data is split into blocks. The values of another axis are on one axis
   periods = None if depth is None else await load_depth_periods(session, dataset_id, start_time, end_time)
 
   # with `mask`, the flags of the selected data variables need to be read too
@@ -313,9 +357,9 @@ async def get_data(
   to_read = [*selected, *(flag for flag_list in flags.values() for flag in flag_list)]
 
   # reading and writing the data both take long for large responses, so both run in the read pool
-  names = {variable.name: has_depth(variable, depth) for variable in to_read}
+  names = {variable.name: has_axis(variable, axis) for variable in to_read}
   flag_names = {name: [flag.name for flag in flag_list] for name, flag_list in flags.items()}
-  read = (dataset_id, dataset.snapshot_id, time_variable.name, names, start_time, end_time, depth, depth_min, depth_max)
+  read = (dataset_id, dataset.snapshot_id, time_variable.name, names, start_time, end_time, axis, *axis_range)
   content = await in_read_pool(read_body, format, body, section, periods, flag_names, *read)
   return Response(content=content, media_type=MEDIA_TYPES[format], headers={"ETag": etag})
 
@@ -387,6 +431,8 @@ async def cast_data(
       "after": iso_time(selection.after) if selection.after else None,
       "depth_min": depth_min,
       "depth_max": depth_max,
+      "axis_min": None,
+      "axis_max": None,
       "mask": mask,
     },
     "profile": {
@@ -461,8 +507,9 @@ async def cast_depths(session: SessionDep, dataset_id: int, times: list[datetime
   return {time_start: (depth_min, depth_max) for time_start, depth_min, depth_max in (await session.exec(query)).all() if time_start is not None}
 
 
-def has_depth(variable: Variable, depth: Variable | None) -> bool:
-  return depth is not None and depth.name in variable.dimensions
+def has_axis(variable: Variable, axis: Variable | None) -> bool:
+  """Whether the variable is on the dataset's second axis (e.g. depth), as well as time."""
+  return axis is not None and axis.name in variable.dimensions
 
 
 def flag_variables(selected: list[Variable], dataset_variables: list[Variable]) -> dict[str, list[Variable]]:
@@ -480,6 +527,14 @@ def check_depth_range(dataset_id: int, depth: Variable | None, depth_min: float 
     raise ApiError(400, "no_depth", f"Dataset {dataset_id} has no depth coordinate, so depth_min and depth_max can't be used")
   if depth_min is not None and depth_max is not None and depth_min > depth_max:
     raise ApiError(400, "invalid_depth_range", f"depth_min ({depth_min:g}) is deeper than depth_max ({depth_max:g})")
+
+
+def check_axis_range(dataset_id: int, axis: Variable | None, axis_min: float | None, axis_max: float | None) -> None:
+  """`axis` is the dataset's axis besides time and depth (e.g. wavelength), `None` if it has none."""
+  if axis is None and (axis_min is not None or axis_max is not None):
+    raise ApiError(400, "no_axis", f"Dataset {dataset_id} has no axis besides time and depth, so axis_min and axis_max can't be used")
+  if axis_min is not None and axis_max is not None and axis_min > axis_max:
+    raise ApiError(400, "invalid_axis_range", f"axis_min ({axis_min:g}) is greater than axis_max ({axis_max:g})")
 
 
 def select_variables(dataset_id: int, available: list[Variable], requested: str | None) -> list[Variable]:
@@ -550,24 +605,25 @@ def read_body(
   names: dict[str, bool],
   start: datetime | None,
   end: datetime | None,
-  depth: Variable | None,
-  depth_min: float | None,
-  depth_max: float | None,
+  axis: Variable | None,
+  axis_min: float | None,
+  axis_max: float | None,
 ) -> bytes:
   """
   Reads the values of the variables from the dataset's snapshot, puts them into the body, and returns it in the format.
+  `axis` is the dataset's second axis (a depth, or e.g. a wavelength), read between `axis_min` and `axis_max`.
   Without depth `periods` (a timeSeries), the data is one part at the top of the body. With them, it's split into `blocks`.
   With `flags` (data variable -> its flag variables), the flagged values are masked first.
   """
-  depth_name = depth.name if depth else None
-  data = read_data(snapshot_store(dataset_id, snapshot_id), time_name, names, start, end, depth_name, depth_min, depth_max)
+  axis_name = axis.name if axis else None
+  data = read_data(snapshot_store(dataset_id, snapshot_id), time_name, names, start, end, axis_name, axis_min, axis_max)
   if flags:
     mask_flagged(data.values, flags)
     data.values = {name: data.values[name] for name in section["variables"]}  # remove the flags that were read but aren't returned
   if periods is None:
-    body |= fill(section, data, time_name, depth_name)
+    body |= fill(section, data, time_name, axis_name)
   else:
-    body["blocks"] = [fill(section, part, time_name, depth_name) for part in split_by_depths(data, periods)]
+    body["blocks"] = [fill(section, part, time_name, axis_name) for part in split_by_depths(data, periods)]
 
   if format == DataFormat.binary:
     return binary_body(body, time_name)
@@ -576,12 +632,12 @@ def read_body(
   return json_body(body)
 
 
-def fill(section: dict[str, Any], data: Data, time_name: str, depth_name: str | None) -> dict[str, Any]:
+def fill(section: dict[str, Any], data: Data, time_name: str, axis_name: str | None) -> dict[str, Any]:
   """A copy of the section with the values of the data, as arrays. The format writers turn them into JSON or bytes."""
   filled = copy.deepcopy(section)
   filled["coordinates"][time_name]["values"] = data.times
-  if depth_name is not None:
-    filled["coordinates"][depth_name]["values"] = data.depths
+  if axis_name is not None:
+    filled["coordinates"][axis_name]["values"] = data.axis
   for name, variable in filled["variables"].items():
     variable["values"] = data.values[name]
   return filled
@@ -612,7 +668,7 @@ def binary_body(body: dict[str, Any], time_name: str) -> bytes:
         milliseconds[np.isnat(times)] = np.nan  # a profile's samples may have no time
         arrays.append((coordinate, milliseconds))
       else:
-        arrays.append((coordinate, coordinate["values"].astype("<f8")))  # depth, float64
+        arrays.append((coordinate, coordinate["values"].astype("<f8")))  # depth or another axis, float64
 
     # each variable is float32, little-endian, with NaN for missing values
     for variable in section["variables"].values():

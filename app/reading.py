@@ -30,8 +30,8 @@ async def in_read_pool[T](fn: Callable[..., T], *args) -> T:
 @dataclass
 class Data:
   times: np.ndarray  # datetime64[ns] in UTC, sorted
-  depths: np.ndarray | None  # the dataset's depths in the depth range, sorted. `None` for a dataset without depth
-  values: dict[str, np.ndarray]  # variable name -> its values on (time,) or (time, depth), NaN where missing
+  axis: np.ndarray | None  # the values of the dataset's second axis (e.g. depths) in the requested range, sorted. `None` for a dataset without one
+  values: dict[str, np.ndarray]  # variable name -> its values on (time,) or (time, axis), NaN where missing
 
 
 def read_data(
@@ -40,12 +40,13 @@ def read_data(
   names: dict[str, bool],
   start: datetime | None,
   end: datetime | None,
-  depth_name: str | None = None,
-  depth_min: float | None = None,
-  depth_max: float | None = None,
+  axis_name: str | None = None,
+  axis_min: float | None = None,
+  axis_max: float | None = None,
 ) -> Data:
   """
-  Reads the variables `names` (name -> whether it has the depth dimension) from the dataset's store, between `start` and `end` (`None` for no limit).
+  Reads the variables `names` (name -> whether it has the second axis) from the dataset's store, between `start` and `end` (`None` for no limit),
+  and on the second axis `axis_name` (e.g. depth), between `axis_min` and `axis_max` (`None` for no limit).
   """
   with xr.open_zarr(store, consolidated=False, chunks=None) as ds:
     # the time steps are sorted and unique
@@ -55,26 +56,26 @@ def read_data(
     last = len(times) if upper is None else int(np.searchsorted(times, upper, side="right"))  # the first time step that is > upper
     time_range = slice(first, last)
 
-    depths, selected_columns = None, slice(None)
-    if depth_name is not None:
-      depth_axis = ds[depth_name].values
-      # the depth axis is sorted too
-      left = 0 if depth_min is None else int(np.searchsorted(depth_axis, depth_min, side="left"))
-      right = len(depth_axis) if depth_max is None else int(np.searchsorted(depth_axis, depth_max, side="right"))
+    axis, selected_columns = None, slice(None)
+    if axis_name is not None:
+      axis_values = ds[axis_name].values
+      # the axis is sorted too
+      left = 0 if axis_min is None else int(np.searchsorted(axis_values, axis_min, side="left"))
+      right = len(axis_values) if axis_max is None else int(np.searchsorted(axis_values, axis_max, side="right"))
       selected_columns = slice(left, max(left, right))
-      depths = depth_axis[selected_columns]
+      axis = axis_values[selected_columns]
 
     values = {}
-    for name, has_depth in names.items():
+    for name, has_axis in names.items():
       if name in ds:
-        selection = {time_name: time_range, depth_name: selected_columns} if has_depth and depth_name is not None else {time_name: time_range}
+        selection = {time_name: time_range, axis_name: selected_columns} if has_axis and axis_name is not None else {time_name: time_range}
         values[name] = ds[name].isel(selection).values
       else:
         # a variable added since the data was last written: NaN until the next build writes it
-        shape = (last - first, len(depths)) if has_depth and depths is not None else last - first
+        shape = (last - first, len(axis)) if has_axis and axis is not None else last - first
         values[name] = np.full(shape, np.nan)
 
-  return Data(times=times[time_range], depths=depths, values=values)
+  return Data(times=times[time_range], axis=axis, values=values)
 
 
 def mask_flagged(values_of: dict[str, np.ndarray], flags: dict[str, list[str]]) -> None:
@@ -99,7 +100,7 @@ def split_by_depths(data: Data, periods: list[DepthPeriod]) -> list[Data]:
   Splits a `timeSeriesProfile`'s data into one part per period of constant depths, each with only the depths of its period.
   Neighbouring periods with the same depths within the requested depth range are one part.
   """
-  assert data.depths is not None
+  assert data.axis is not None  # the depth axis
   if not periods:
     return [data] if len(data.times) else []  # no depths in the file index
 
@@ -112,7 +113,7 @@ def split_by_depths(data: Data, periods: list[DepthPeriod]) -> list[Data]:
   for period, first, last in zip(periods, bounds[:-1], bounds[1:], strict=True):
     if first == last:
       continue  # no time steps in this period
-    columns = np.isin(data.depths, period.depths)  # the depths of the period among the requested ones
+    columns = np.isin(data.axis, period.depths)  # the depths of the period among the requested ones
 
     if slices and np.array_equal(slices[-1][2], columns):
       slices[-1] = (slices[-1][0], last, columns)  # the same depths as the part before, so it continues
@@ -122,7 +123,7 @@ def split_by_depths(data: Data, periods: list[DepthPeriod]) -> list[Data]:
   parts = []
   for first, last, columns in slices:
     values = {name: array[first:last, columns] if array.ndim == 2 else array[first:last] for name, array in data.values.items()}
-    parts.append(Data(times=data.times[first:last], depths=data.depths[columns], values=values))
+    parts.append(Data(times=data.times[first:last], axis=data.axis[columns], values=values))
   return parts
 
 
