@@ -85,7 +85,10 @@ class ProfileRead(SQLModel):
   """One cast of a profile dataset."""
 
   time: datetime = Field(description="The cast's time: the time of its earliest sample.", schema_extra={"examples": ["2024-05-14T08:32:00Z"]})
-  latitude: float | None = Field(description="Where the cast was taken. `null` if its file doesn't say.", schema_extra={"examples": [46.4525]})
+  latitude: float | None = Field(
+    description="Where the cast was taken: from its file, or else the dataset's location. `null` if neither has one.",
+    schema_extra={"examples": [46.4525]},
+  )
   longitude: float | None = Field(schema_extra={"examples": [6.589]})
   depth_min: float | None = Field(description="Shallowest valid depth of the cast.", schema_extra={"examples": [0.5]})
   depth_max: float | None = Field(description="Deepest valid depth of the cast.", schema_extra={"examples": [305.0]})

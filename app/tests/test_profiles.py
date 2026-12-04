@@ -145,6 +145,18 @@ async def test_lists_every_cast_oldest_first(client, casts):
   assert response.headers["etag"] == f'"{casts.id}-v{casts.version}"'
 
 
+async def test_cast_without_a_location_has_the_datasets(client, session, casts):
+  casts.latitude, casts.longitude = 47.0, 8.0
+  session.add(casts)
+  await session.commit()
+
+  locations = [(cast["latitude"], cast["longitude"]) for cast in (await get_profiles(client, casts.id)).json()]
+  assert locations == [(46.4525, 6.589), (47.0, 8.0), (46.5, 6.6), (46.5, 6.6)]  # only cast 1's file has no location
+
+  body = (await get_data(client, casts.id, nearest=TIMES[1])).json()
+  assert (body["profile"]["latitude"], body["profile"]["longitude"]) == (47.0, 8.0)
+
+
 @pytest.mark.parametrize(
   ("params", "expected"),
   [

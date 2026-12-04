@@ -437,8 +437,8 @@ async def cast_data(
     },
     "profile": {
       "time": iso_time(cast_time),
-      "latitude": cast.latitude if np.isfinite(cast.latitude) else None,
-      "longitude": cast.longitude if np.isfinite(cast.longitude) else None,
+      "latitude": cast_coordinate(cast.latitude, dataset.latitude),
+      "longitude": cast_coordinate(cast.longitude, dataset.longitude),
       "depth_min": depth_range[0],
       "depth_max": depth_range[1],
       "levels": cast.size,
@@ -486,6 +486,10 @@ def cast_body(
 async def depth_parameter_id(session: SessionDep) -> int | None:
   """The id of the parameter that marks a profile's depth coordinate"""
   return (await session.exec(select(Parameter.id).where(Parameter.cf_name == DEPTH_CF_NAME).order_by(col(Parameter.id)))).first()
+
+
+def cast_coordinate(value: float, fallback: float | None) -> float | None:
+  return float(value) if np.isfinite(value) else fallback
 
 
 async def cast_depths(session: SessionDep, dataset_id: int, times: list[datetime]) -> dict[datetime, tuple[float | None, float | None]]:

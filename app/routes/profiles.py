@@ -1,6 +1,5 @@
 from dataclasses import asdict
 
-import numpy as np
 from fastapi import APIRouter, Response
 
 from app.database import SessionDep
@@ -12,7 +11,7 @@ from app.openapi import PUBLIC_TAG
 from app.params import After, Before, End, Nearest, Start, parse_cast_selection
 from app.reading import in_read_pool, read_casts, select_casts
 from app.repos import snapshot_store
-from app.routes.data import IfNoneMatch, cast_depths, etag_matches
+from app.routes.data import IfNoneMatch, cast_coordinate, cast_depths, etag_matches
 from app.schemas.data import ProfileRead
 
 router = APIRouter(tags=["Data"])
@@ -69,7 +68,7 @@ async def list_profiles(
   """
   Lists the casts of a `profile` dataset, oldest first, with each cast's time, position and depth range.
 
-  A cast's `time` is the time of its earliest sample. With `start` and `end`, the list has the casts whose time is in that range.
+  A cast's `time` is the time of its earliest sample. Its `latitude` and `longitude` are its file's, or else the dataset's. With `start` and `end`, the list has the casts whose time is in that range.
 
   To find a single cast, send `nearest`, `before` or `after` instead of `start` and `end`. The list then has the one cast closest
   to a date, or the cast just before or after a given time. An empty list means there is no such cast.
@@ -102,15 +101,11 @@ async def list_profiles(
   return [
     ProfileRead(
       time=time,
-      latitude=_number(latitude),
-      longitude=_number(longitude),
+      latitude=cast_coordinate(latitude, dataset.latitude),
+      longitude=cast_coordinate(longitude, dataset.longitude),
       depth_min=depths.get(time, (None, None))[0],
       depth_max=depths.get(time, (None, None))[1],
       levels=int(size),
     )
     for time, latitude, longitude, size in zip(times, casts.latitudes[selected], casts.longitudes[selected], casts.sizes[selected], strict=True)
   ]
-
-
-def _number(value: float) -> float | None:
-  return float(value) if np.isfinite(value) else None
