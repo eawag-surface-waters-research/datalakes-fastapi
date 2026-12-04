@@ -132,6 +132,8 @@ async def test_first_fetch_copies_every_file(worker_engine, make_worker, bucket,
   async with AsyncSession(worker_engine) as session:
     source = (await session.exec(select(Source).where(Source.dataset_id == dataset_id))).one()
   assert source.last_tested_at > T0
+  assert source.updated_at == source.created_at  # reading the source doesn't change it
+  assert source.last_synced_at is None  # a fetch isn't a sync
 
 
 @pytest.mark.parametrize("include", [[], ["/*.nc"]])
