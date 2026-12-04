@@ -419,6 +419,52 @@ async def test_link_dataset_cant_lose_its_url(client, external_url):
   assert response.json() == {"detail": "external_url: A link dataset needs an external_url", "code": "validation_error"}
 
 
+async def test_feature_type_can_change_before_the_first_build(client):
+  created = await create(client, feature_type="timeSeriesProfile")
+  response = await client.patch(f"/datasets/{created['id']}", json={"feature_type": "timeSeries"})
+  assert response.status_code == 200
+  assert response.json()["feature_type"] == "timeSeries"
+
+
+@pytest.mark.parametrize("feature_type", ["timeSeriesProfile", None])
+async def test_feature_type_of_a_built_dataset_cant_change(client, session, feature_type):
+  created = await create(client, feature_type="timeSeries")
+  dataset = await session.get(Dataset, created["id"])
+  dataset.built_at = datetime.now(UTC)
+  session.add(dataset)
+  await session.commit()
+
+  response = await client.patch(f"/datasets/{created['id']}", json={"feature_type": feature_type, "title": "New"})
+  assert response.status_code == 409
+  assert response.json() == {
+    "detail": f"Dataset {created['id']} has been built as a timeSeries, so its feature_type can't be changed. "
+    "Delete it and create it again with the new feature_type",
+    "code": "feature_type_fixed",
+  }
+  after = (await client.get(f"/datasets/{created['id']}")).json()
+  assert (after["feature_type"], after["title"], after["version"]) == ("timeSeries", "Data", 1)  # nothing changed
+
+  # the same feature type, and other fields, can still be sent
+  response = await client.patch(f"/datasets/{created['id']}", json={"feature_type": "timeSeries", "title": "New"})
+  assert response.status_code == 200
+  assert response.json()["title"] == "New"
+
+
+@pytest.mark.parametrize("status", [JobStatus.queued, JobStatus.running])
+async def test_feature_type_cant_change_during_a_job(client, session, status):
+  created = await create(client, feature_type="timeSeries")
+  job = Job(type=JobType.sync, status=status, dataset_id=created["id"])
+  session.add(job)
+  await session.commit()
+
+  response = await client.patch(f"/datasets/{created['id']}", json={"feature_type": "timeSeriesProfile"})
+  assert response.status_code == 409
+  assert response.json() == {"detail": f"Dataset {created['id']} already has a job {status} (job {job.id})", "code": "job_in_progress"}
+
+  response = await client.patch(f"/datasets/{created['id']}", json={"title": "New"})  # other fields can change
+  assert response.status_code == 200
+
+
 async def test_update_unknown_dataset(client):
   response = await client.patch("/datasets/999", json={"title": "New"})
   assert response.status_code == 404
