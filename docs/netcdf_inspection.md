@@ -48,14 +48,14 @@ flowchart TD
 
   subgraph FT ["_feature_type, first match wins"]
     direction TB
-    T0["warn about dimensions that are neither time nor depth"] --> T1{"featureType<br/>attribute?"}
+    T0["_other_axis: a dimension that's neither time nor depth<br/>is a timeSeries axis if it's the only one, has a coordinate<br/>and the data has no depth. Otherwise warn"] --> T1{"featureType<br/>attribute?"}
     T1 -- valid --> R0["declared type"]
     T1 -- "missing or invalid" --> T2{"time and depth vary<br/>along the same dimension?"}
     T2 -- yes --> R1["profile (one cast)"]
     T2 -- no --> T3{"data on time<br/>and depth?"}
     T3 -- yes --> R2["timeSeriesProfile"]
     T3 -- no --> T4{"data on time?"}
-    T4 -- yes --> R3["timeSeries"]
+    T4 -- yes --> R3["timeSeries<br/>(with the axis, if any)"]
     T4 -- no --> T5{"data on depth?"}
     T5 -- yes --> R4["profile"]
     T5 -- no --> R5["none + warning"]
@@ -153,7 +153,7 @@ The feature type describes the shape of the whole dataset and decides how the AP
 1. A CF `featureType` global attribute, if it's `timeSeries`, `timeSeriesProfile` or `profile`.
 2. **profile**: time and depth vary along the same dimension, i.e. one cast per file (`depth(time)`, `time(depth)`, `time(Press)`).
 3. **timeSeriesProfile**: a data variable is on both a time and a vertical dimension (`temp(depth, time)`).
-4. **timeSeries**: data on time without a vertical dimension.
+4. **timeSeries**: data on time without a vertical dimension. It may have one other axis, e.g. spectra `rsr(wavelength, time)`: the only dimension of the data that's neither time nor vertical, with a coordinate variable on it (`wavelength(wavelength)`). The reason then names the axis.
 5. **profile**: data on a vertical dimension without time.
 6. Otherwise no suggestion.
 
@@ -176,7 +176,7 @@ These don't change the suggestion, but point at something to fix in the file or 
 - a variable with no valid values in the sample
 - non-numeric values
 - a dimension without a coordinate variable
-- a dimension that is neither time nor depth (e.g. `wavelength`); only time and depth are supported
+- a dimension that is neither time nor depth and can't be a `timeSeries` axis: there are several of them, the data also has depth (time × depth × wavelength can't be stored), or it has no coordinate variable (e.g. `temp(time, sensor)`). A single such dimension with a coordinate, such as `wavelength`, is the axis and doesn't warn
 - `unnecessary_dimension`: a dimension of length 1 other than time and depth, e.g. `temp(time, site)` in a file of a single site. It adds nothing, and the build rejects variables on it with the problem `unnecessary_dimension`. Remove it from the files, e.g. with xarray's `squeeze("site")`. A single time step or a single depth is fine.
 - no latitude and longitude anywhere in the file
 
@@ -192,5 +192,5 @@ Files that follow these rules need no corrections at setup and pass the build's 
 - **Missing values**: NaN, declared with `_FillValue`. No placeholders such as `-9999`, `1e36` or `inf`.
 - **Names**: short, stable and without spaces (`temp`, `o2_sat`). Add `long_name`, and `standard_name` where the [CF table](https://cfconventions.org/Data/cf-standard-names/current/build/cf-standard-name-table.html) has one.
 - **Quality flags**: integer variables with `flag_values` and `flag_meanings` (not in `units`), linked from the data variable with `ancillary_variables = "temp_qual"`.
-- **No unnecessary dimensions**: a variable is on time, or on time and depth, and nothing else. A file of one site or one sensor is `temp(time)`, not `temp(time, site)` with a single site.
+- **No unnecessary dimensions**: a variable is on time, or on time and one other axis (depth, or e.g. wavelength for spectra), and nothing else. A file of one site or one sensor is `temp(time)`, not `temp(time, site)` with a single site.
 - **One layout per dataset**: every file has the same variables, dimension names, units and types. A new or renamed variable is a schema change.

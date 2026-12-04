@@ -307,14 +307,52 @@ def test_tiny_values_warn_without_changing_decoding(tmp_path):
   assert any(w.startswith("cond: 1 values are almost zero but not zero (e.g. -9.99e-29)") for w in result.warnings)
 
 
-def test_other_dimensions_and_dimensions_without_coordinates(tmp_path):
-  ds = xr.Dataset(
-    {"rrs": (("time", "wavelength"), np.ones((4, 2))), "temp": (("time", "sensor"), np.ones((4, 2)))},
-    coords={"time": ("time", TIMES, {"units": UNIX_UNITS}), "wavelength": ("wavelength", [400.0, 500.0], {"units": "nm"})},
+def spectra(**extra) -> xr.Dataset:
+  """Spectra like the WISP station's: rsr(wavelength, time), and a sensor setting on time only."""
+  return xr.Dataset(
+    {"rsr": (("wavelength", "time"), np.ones((3, 4)), {"units": "1/sr"}), "ed": ("time", np.zeros(4)), **extra},
+    coords={"time": ("time", TIMES, {"units": UNIX_UNITS}), "wavelength": ("wavelength", [400.0, 401.0, 402.0], {"units": "nm"})},
   )
+
+
+def test_spectra_are_a_time_series_with_an_axis(tmp_path):
+  result = inspect_file(write(tmp_path, spectra()))
+  assert result.feature_type == FeatureType.time_series
+  assert result.feature_type_reason == "data on time and the axis 'wavelength', which isn't vertical: rsr. Also on time only: ed"
+  variables = by_source(result)
+  assert (variables["wavelength"].role, variables["wavelength"].dimensions) == (VariableRole.coordinate, ["wavelength"])
+  assert variables["rsr"].dimensions == ["wavelength", "time"]
+  assert not any("neither time nor depth" in w for w in result.warnings)
+
+
+def test_two_other_dimensions_warn(tmp_path):
+  ds = spectra(temp=(("time", "sensor"), np.ones((4, 2))))
   result = inspect_file(write(tmp_path, ds))
-  assert "Dimension 'wavelength' is neither time nor depth, used by rrs. Only time and depth are supported." in result.warnings
+  besides = "Besides time, a dataset can have one axis, but the data has 2: wavelength, sensor."
+  assert f"Dimension 'wavelength' is neither time nor depth, used by rsr. {besides}" in result.warnings
+  assert f"Dimension 'sensor' is neither time nor depth, used by temp. {besides}" in result.warnings
   assert "Dimension 'sensor' has no coordinate variable, so its values are just indexes." in result.warnings
+  assert result.feature_type_reason == "data on time without a vertical dimension: rsr, ed, temp"
+
+
+def test_another_dimension_besides_depth_warns(tmp_path):
+  ds = spectra(temp=(("time", "depth"), np.ones((4, 2)), {"units": "degC"})).assign_coords(depth=("depth", [0.5, 1.0], {"units": "m"}))
+  result = inspect_file(write(tmp_path, ds))
+  assert result.feature_type == FeatureType.time_series_profile
+  assert (
+    "Dimension 'wavelength' is neither time nor depth, used by rsr. "
+    "Besides time, a dataset can have one axis, depth or another one such as wavelength, but not both."
+  ) in result.warnings
+
+
+def test_another_dimension_without_a_coordinate_warns(tmp_path):
+  ds = time_series().assign(temp=(("time", "sensor"), np.ones((4, 2)), {"units": "degC"}))
+  result = inspect_file(write(tmp_path, ds))
+  assert (
+    "Dimension 'sensor' is neither time nor depth, used by temp. As a timeSeries axis, it needs a coordinate variable on it, e.g. sensor(sensor)."
+  ) in result.warnings
+  assert "Dimension 'sensor' has no coordinate variable, so its values are just indexes." in result.warnings
+  assert result.feature_type_reason.startswith("data on time without a vertical dimension")
 
 
 def test_unnecessary_dimension_warns(tmp_path):
