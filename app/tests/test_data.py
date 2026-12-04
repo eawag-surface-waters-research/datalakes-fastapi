@@ -188,6 +188,8 @@ async def test_whole_dataset_by_default(client, time_series):
       "end": "2024-01-03T23:50:00Z",
       "depth_min": None,
       "depth_max": None,
+      "axis_min": None,
+      "axis_max": None,
       "mask": False,
     },
   }
@@ -277,6 +279,18 @@ async def test_dataset_without_data(client, session):
   response = await get_data(client, unbuilt.id)
   assert response.status_code == 404
   assert response.json() == {"detail": f"Dataset {unbuilt.id} has no data yet. Sync it first.", "code": "no_data"}
+
+
+async def test_dataset_without_feature_type(client, session, time_series):
+  time_series.dataset.feature_type = None  # removed after the data was written
+  session.add(time_series.dataset)
+  await session.commit()
+  response = await get_data(client, time_series.dataset.id)
+  assert response.status_code == 409
+  assert response.json() == {
+    "detail": f"Dataset {time_series.dataset.id} has no feature_type, so its data can't be read. Set it and sync it again.",
+    "code": "no_feature_type",
+  }
 
 
 async def test_etag_is_the_version(client, session, time_series):
@@ -508,6 +522,131 @@ async def test_invalid_depth_ranges(client, time_series, thermistor_chain):
   assert response.json()["code"] == "validation_error"
 
 
+# A spectrometer (timeSeries with a wavelength axis) whose second file has another wavelength range, as in dataset 505
+WAVELENGTHS_1 = [400.0, 401.0, 402.0, 403.0, 404.0]
+WAVELENGTHS_2 = [402.0, 403.0, 404.0, 405.0, 406.0]
+ALL_WAVELENGTHS = sorted(set(WAVELENGTHS_1) | set(WAVELENGTHS_2))
+
+
+def spectral_netcdf(path: Path, start: int, steps: int, wavelengths: list[float], rng: np.random.Generator) -> Path:
+  """A file with spectra every 15 minutes, stored as rsr(wavelength, time) like the WISP station's, a flag, and a setting on time only."""
+  shape = (len(wavelengths), steps)
+  ds = xr.Dataset(
+    {
+      "rsr": (("wavelength", "time"), rng.normal(0.02, 0.005, shape), {"units": "1/sr"}),
+      "rsr_qual": (("wavelength", "time"), (rng.random(shape) < 0.2).astype("float64")),
+      "ed": ("time", rng.integers(0, 2, steps).astype("float64")),
+    },
+    coords={
+      "time": ("time", start + 900 * np.arange(steps, dtype="float64"), {"units": UNIX_UNITS}),
+      "wavelength": ("wavelength", np.asarray(wavelengths), {"units": "nm"}),
+    },
+  )
+  ds.to_netcdf(path=path, engine="netcdf4", format="NETCDF4")
+  return path
+
+
+@pytest.fixture
+async def spectrometer(session, filesystem, tmp_path) -> TimeSeries:
+  """`WAVELENGTHS_1` from Dec 31 2023 to Jan 1 2024, `WAVELENGTHS_2` on Jan 3 2024. The store has one axis with all of them."""
+  rng = np.random.default_rng(2)
+  paths = [spectral_netcdf(tmp_path / "a.nc", DEC_31, 192, WAVELENGTHS_1, rng), spectral_netcdf(tmp_path / "b.nc", JAN_3, 96, WAVELENGTHS_2, rng)]
+
+  dataset = await add_dataset(session, feature_type=FeatureType.time_series)
+  variables = {
+    "time": await add_variable(session, dataset, "time", "time", VariableRole.time),
+    "wavelength": await add_variable(session, dataset, "wavelength", "wavelength", VariableRole.coordinate, unit="nm", dimensions=["wavelength"]),
+    "rsr": await add_variable(session, dataset, "rsr", "rsr", VariableRole.data, unit="1/sr", dimensions=["wavelength", "time"]),
+    "rsr_qual": await add_variable(session, dataset, "rsr_qual", "rsr_qual", VariableRole.flag, dimensions=["wavelength", "time"], flag_for="rsr"),
+    "ed": await add_variable(session, dataset, "ed", "ed", VariableRole.data),
+  }
+  await build(session, dataset, list(variables.values()), paths, FeatureType.time_series, ALL_WAVELENGTHS)
+
+  # the files joined on all their wavelengths, NaN where a file has no such wavelength
+  files = [xr.open_dataset(path).load().transpose("time", "wavelength") for path in paths]
+  source = xr.concat(files, dim="time", join="outer", data_vars="all")
+  return TimeSeries(dataset=dataset, variables=variables, source=source)
+
+
+async def test_spectra_shape(client, spectrometer):
+  response = await get_data(client, spectrometer.dataset.id)
+  assert response.status_code == 200
+  body = response.json()
+  assert "blocks" not in body  # one axis for all files, unlike a timeSeriesProfile's depths
+  assert (body["query"]["axis_min"], body["query"]["axis_max"], body["query"]["depth_min"]) == (None, None, None)
+  assert body["coordinates"]["wavelength"] == {"unit": "nm", "dimensions": ["wavelength"], "values": ALL_WAVELENGTHS}
+  assert {name: (variable["dimensions"], variable["unit"]) for name, variable in body["variables"].items()} == {
+    "rsr": (["time", "wavelength"], "1/sr"),
+    "rsr_qual": (["time", "wavelength"], None),
+    "ed": (["time"], None),
+  }
+
+
+async def test_spectra_values_match_the_source_files(client, spectrometer):
+  source = spectrometer.source
+  body = (await get_data(client, spectrometer.dataset.id)).json()
+  assert body["coordinates"]["time"]["values"] == [iso(time) for time in source.time.values]
+  assert body["variables"]["rsr"]["values"] == nulls(source.rsr.values)
+  assert body["variables"]["rsr"]["values"][0][-1] is None  # the first file has no 406 nm
+  assert body["variables"]["ed"]["values"] == nulls(source.ed.values)
+
+
+async def test_axis_range(client, spectrometer):
+  source = spectrometer.source
+  response = await get_data(client, spectrometer.dataset.id, axis_min=401.5, axis_max=403, start="2024-01-03", variables="rsr,ed")
+  assert response.status_code == 200
+  body = response.json()
+  assert (body["query"]["axis_min"], body["query"]["axis_max"]) == (401.5, 403)
+  assert body["coordinates"]["wavelength"]["values"] == [402.0, 403.0]
+  expected = source.sel(time=source.time >= np.datetime64("2024-01-03"))
+  assert body["variables"]["rsr"]["values"] == nulls(expected.rsr.sel(wavelength=[402.0, 403.0]).values)
+  assert body["variables"]["ed"]["values"] == nulls(expected.ed.values)  # variables on time only are kept whole
+
+
+async def test_axis_range_without_values(client, spectrometer):
+  response = await get_data(client, spectrometer.dataset.id, axis_min=1000, start="2024-01-03", end="2024-01-03T00:15:00Z")
+  assert response.status_code == 200
+  body = response.json()
+  assert body["coordinates"]["wavelength"]["values"] == []
+  assert body["variables"]["rsr"]["values"] == [[], []]
+  assert len(body["variables"]["ed"]["values"]) == 2
+
+
+async def test_mask_spectra(client, spectrometer):
+  source = spectrometer.source
+  response = await get_data(client, spectrometer.dataset.id, mask=True, variables="rsr")
+  assert response.status_code == 200
+  expected = masked(source.rsr, source.rsr_qual)
+  assert (expected.isnull() & source.rsr.notnull()).any()  # some values are masked
+  assert response.json()["variables"]["rsr"]["values"] == nulls(expected.values)
+
+
+async def test_invalid_axis_ranges(client, time_series, thermistor_chain, spectrometer):
+  for dataset in (time_series.dataset, thermistor_chain.dataset):  # no axis, and a depth axis
+    response = await get_data(client, dataset.id, axis_min=400)
+    assert response.status_code == 400
+    assert response.json() == {
+      "detail": f"Dataset {dataset.id} has no axis besides time and depth, so axis_min and axis_max can't be used",
+      "code": "no_axis",
+    }
+
+  response = await get_data(client, spectrometer.dataset.id, axis_min=500, axis_max=400)
+  assert response.status_code == 400
+  assert response.json() == {"detail": "axis_min (500) is greater than axis_max (400)", "code": "invalid_axis_range"}
+
+  response = await get_data(client, spectrometer.dataset.id, depth_max=10)  # wavelengths aren't depths
+  assert response.status_code == 400
+  assert response.json()["code"] == "no_depth"
+
+
+async def test_variables_with_two_axes(client, session, spectrometer):
+  await add_variable(session, spectrometer.dataset, "band", "band", VariableRole.coordinate, dimensions=["band"])
+  response = await get_data(client, spectrometer.dataset.id)
+  assert response.status_code == 409
+  assert response.json()["code"] == "invalid_variables"
+  assert "a timeSeries can have at most one coordinate variable on a dimension other than time" in response.json()["detail"]
+
+
 # masking
 
 
@@ -636,9 +775,18 @@ async def check_binary_matches_json(client, dataset: Dataset, sections_expected:
       expected = np.array(variable["values"], dtype="float64").astype("float32")  # None becomes NaN
       assert as_json(arrays[name]) == as_json(expected), name
 
-    if "depth" in json_section["coordinates"]:
-      assert arrays["depth"].tolist() == json_section["coordinates"]["depth"]["values"]
-      assert section["variables"]["temperature"]["values"]["shape"] == [len(times), len(arrays["depth"])]
+    for name, coordinate in json_section["coordinates"].items():  # the second axis, e.g. depth or wavelength
+      if name != "time":
+        assert section["coordinates"][name]["values"]["dtype"] == "float64"
+        assert arrays[name].tolist() == coordinate["values"]
+        for variable_name, variable in json_section["variables"].items():
+          if variable["dimensions"] == ["time", name]:
+            assert section["variables"][variable_name]["values"]["shape"] == [len(times), len(arrays[name])]
+
+
+@pytest.mark.parametrize("mask", [False, True])
+async def test_binary_spectra_have_the_values_of_the_json(client, spectrometer, mask):
+  await check_binary_matches_json(client, spectrometer.dataset, sections_expected=1, mask=mask)
 
 
 async def test_binary_without_data(client, thermistor_chain):
@@ -687,6 +835,15 @@ async def test_csv_only_for_time_series(client, thermistor_chain):
   response = await get_data(client, thermistor_chain.dataset.id, format="csv")
   assert response.status_code == 400
   assert response.json()["code"] == "format_not_supported"
+
+
+async def test_csv_not_for_spectra(client, spectrometer):
+  response = await get_data(client, spectrometer.dataset.id, format="csv")
+  assert response.status_code == 400
+  assert response.json() == {
+    "detail": f"Dataset {spectrometer.dataset.id} has the axis 'wavelength' besides time. CSV is only for timeSeries without one, and for profile datasets.",
+    "code": "format_not_supported",
+  }
 
 
 async def test_unknown_format(client, time_series):

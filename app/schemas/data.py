@@ -23,6 +23,8 @@ class DataQuery(SQLModel):
   after: datetime | None = Field(default=None, description="Profiles only: `after` as given, `null` if it wasn't.")
   depth_min: float | None
   depth_max: float | None
+  axis_min: float | None = Field(default=None, description="`axis_min` as given, `null` if it wasn't.")
+  axis_max: float | None = Field(default=None, description="`axis_max` as given, `null` if it wasn't.")
   mask: bool
 
 
@@ -57,7 +59,8 @@ class DataBlock(SQLModel):
 class DataResponse(SQLModel):
   """
   A dataset's values, described by themselves. Coordinates and variables are keyed by name.
-  A `timeSeries` has `coordinates` and `variables`. A `timeSeriesProfile` has `blocks` instead, one per period of constant depths.
+  A `timeSeries` has `coordinates` and `variables`, with an axis besides time among the coordinates if it has one (e.g. `wavelength`).
+  A `timeSeriesProfile` has `blocks` instead, one per period of constant depths.
   A `profile` has one cast: `profile`, and `coordinates` and `variables` on its samples.
   """
 

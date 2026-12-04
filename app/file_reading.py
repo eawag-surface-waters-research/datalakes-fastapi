@@ -107,14 +107,14 @@ def read_file(path: Path, variables: Sequence[VariableCommon], feature_type: Fea
     return out.isel({time_var.name: ~np.isnat(times)})  # leave out the time steps that have no time after decoding
 
 
-def time_variable(variables: Sequence[VariableCommon]) -> VariableCommon:
+def time_variable[V: VariableCommon](variables: Sequence[V]) -> V:
   times = [variable for variable in variables if variable.role == VariableRole.time]
   if len(times) != 1:
     raise DataError(f"a dataset needs exactly one time variable, it has {len(times)}")
   return times[0]
 
 
-def axis_variable(variables: Sequence[VariableCommon], feature_type: FeatureType) -> VariableCommon | None:
+def axis_variable[V: VariableCommon](variables: Sequence[V], feature_type: FeatureType) -> V | None:
   """
   The second axis of a dataset whose data is on time and one other dimension: the one coordinate variable on a single dimension
   other than time's. Its values make up the store's second axis, the union of the files' values.
@@ -152,7 +152,7 @@ def axis_noun(feature_type: FeatureType) -> str:
   return "depth" if feature_type == FeatureType.time_series_profile else "axis"
 
 
-def depth_variable(variables: Sequence[VariableCommon], feature_type: FeatureType) -> VariableCommon | None:
+def depth_variable[V: VariableCommon](variables: Sequence[V], feature_type: FeatureType) -> V | None:
   """
   The vertical axis: the second axis of a `timeSeriesProfile`, which gives the dataset's depth extents and is selected with a depth range.
   `None` for a `timeSeries`.
