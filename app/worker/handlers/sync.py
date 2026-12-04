@@ -1,10 +1,12 @@
 import asyncio
-from datetime import datetime
+from datetime import UTC, datetime
 
 from pydantic import Field
+from sqlmodel import col, update
 
 from app.enums import FeatureType, JobType
 from app.file_reading import DataError, axis_variable, cast_depth_variable
+from app.models import Source
 from app.repos import BRANCH, clean_up, open_or_create_repo
 from app.worker.build import (
   FailedFile,
@@ -154,7 +156,17 @@ class SyncHandler(Handler[NoParams]):
     if checked.failed:
       raise JobError(checked.error(), result=result)
 
+    # 10. Record the successful sync on the source
+    await _mark_synced(context, context.dataset_id)
     return result
+
+
+async def _mark_synced(context: JobContext, dataset_id: int) -> None:
+  """Sets the source's `last_synced_at` to now"""
+  async with context.session() as session:
+    statement = update(Source).where(col(Source.dataset_id) == dataset_id).values(last_synced_at=datetime.now(UTC), updated_at=col(Source.updated_at))
+    await session.exec(statement)
+    await session.commit()
 
 
 def _describe(changes: Update, rows_name: str) -> str:

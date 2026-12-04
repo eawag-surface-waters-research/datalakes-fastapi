@@ -243,5 +243,8 @@ class FetchHandler(Handler[NoParams]):
         await session.exec(delete(File).where(col(File.dataset_id) == dataset_id, col(File.path).in_(removed)))
 
       # record that the source was read
-      await session.exec(update(Source).where(col(Source.dataset_id) == dataset_id).values(last_tested_at=datetime.now(UTC)))
+      statement = (
+        update(Source).where(col(Source.dataset_id) == dataset_id).values(last_tested_at=datetime.now(UTC), updated_at=col(Source.updated_at))
+      )
+      await session.exec(statement)
       await session.commit()

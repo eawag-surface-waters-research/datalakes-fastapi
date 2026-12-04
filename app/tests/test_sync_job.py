@@ -12,7 +12,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app import repos
 from app.enums import FeatureType, FileStatus, JobStatus, JobType, VariableRole
-from app.models import Dataset, Job, Parameter, Variable
+from app.models import Dataset, Job, Parameter, Source, Variable
 from app.repos import BRANCH, open_repo, snapshot_store
 from app.storage import repo_dir
 from app.tests.test_fetch import Bucket, add_dataset, fetch, index, result
@@ -275,6 +275,44 @@ async def test_built_dataset_checks_only_new_files(worker_engine, make_worker, b
   assert job.result is not None and job.result["files_checked"] == 1
   assert (await index(worker_engine, dataset_id))["bad.nc"].status == FileStatus.ok
   assert (await read_data(worker_engine, dataset_id))["time"].size == 3
+
+
+async def get_source(engine: AsyncEngine, dataset_id: int) -> Source:
+  async with AsyncSession(engine) as session:
+    return (await session.exec(select(Source).where(Source.dataset_id == dataset_id))).one()
+
+
+async def test_a_successful_sync_is_recorded_on_the_source(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", netcdf(tmp_path))
+  dataset_id = await add_dataset(worker_engine, bucket)
+  await add_variables(worker_engine, dataset_id)
+  assert (await get_source(worker_engine, dataset_id)).last_synced_at is None
+
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  source = await get_source(worker_engine, dataset_id)
+  assert job.started_at is not None and job.finished_at is not None
+  assert source.last_synced_at is not None and job.started_at <= source.last_synced_at <= job.finished_at
+  assert source.updated_at == source.created_at  # a sync doesn't change the source
+
+  # a sync without anything new is successful too
+  first = source.last_synced_at
+  assert (await sync(worker_engine, make_worker, dataset_id)).status == JobStatus.succeeded
+  last_synced_at = (await get_source(worker_engine, dataset_id)).last_synced_at
+  assert last_synced_at is not None and last_synced_at > first
+
+
+async def test_a_failed_sync_isnt_recorded_on_the_source(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", netcdf(tmp_path))
+  dataset_id = await add_dataset(worker_engine, bucket)
+  await add_variables(worker_engine, dataset_id)
+  assert (await sync(worker_engine, make_worker, dataset_id)).status == JobStatus.succeeded
+  synced = (await get_source(worker_engine, dataset_id)).last_synced_at
+
+  bucket.put("b.nc", netcdf(tmp_path, start=START + 86_400, temp_units="K"))  # fails the checks
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.failed
+  assert (await get_source(worker_engine, dataset_id)).last_synced_at == synced
 
 
 async def test_sync_without_variables_fails(worker_engine, make_worker, bucket, filesystem, tmp_path):
