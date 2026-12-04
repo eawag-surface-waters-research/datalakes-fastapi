@@ -381,15 +381,7 @@ def _feature_type(ds: xr.Dataset, variables: list[InspectedVariable], axes: dict
   vertical_dims = _axis_dims(ds, axes, "vertical")
   data = [v for v in variables if v.role == VariableRole.data]
 
-  # e.g. a(depth, wavelength) for spectra: the storage layout only knows time and depth.
-  # Dimensions of length 1 are left out: _check_unnecessary_dimensions warns about them
-  other_dims: dict[str, list[str]] = {}
-  for v in data:
-    for dim in v.dimensions:
-      if dim not in time_dims | vertical_dims and ds.sizes[dim] > 1:
-        other_dims.setdefault(dim, []).append(v.source_name)
-  for dim, names in other_dims.items():
-    warnings.append(f"Dimension '{dim}' is neither time nor depth, used by {', '.join(names)}. Only time and depth are supported.")
+  axis_dim = _other_axis(variables, data, time_dims, vertical_dims, ds, warnings)
 
   declared = next((str(value) for key, value in ds.attrs.items() if str(key).lower() == "featuretype"), None)
   if declared:
@@ -414,12 +406,57 @@ def _feature_type(ds: xr.Dataset, variables: list[InspectedVariable], axes: dict
       reason += f". Also on time only: {', '.join(time_only)}"
     return FeatureType.time_series_profile, reason
   if on_time:
+    on_axis = [v.source_name for v in data if axis_dim in v.dimensions and time_dims & set(v.dimensions)]
+    if axis_dim is not None and on_axis:
+      # e.g. spectra: rsr(time, wavelength)
+      reason = f"data on time and the axis '{axis_dim}', which isn't vertical: {', '.join(on_axis)}"
+      if time_only := [v.source_name for v in data if set(v.dimensions) <= time_dims]:
+        reason += f". Also on time only: {', '.join(time_only)}"
+      return FeatureType.time_series, reason
     return FeatureType.time_series, f"data on time without a vertical dimension: {', '.join(on_time)}"
   if on_vertical:
     return FeatureType.profile, f"data on a vertical dimension without a time dimension: {', '.join(on_vertical)}"
 
   warnings.append("Couldn't guess the feature type: no data variable is on a time or vertical dimension.")
   return None, "no data variable on a time or vertical dimension"
+
+
+def _other_axis(
+  variables: list[InspectedVariable],
+  data: list[InspectedVariable],
+  time_dims: set[str],
+  vertical_dims: set[str],
+  ds: xr.Dataset,
+  warnings: list[str],
+) -> str | None:
+  """
+  The dimension of the data that's neither time nor vertical and can be a `timeSeries`'s axis, e.g. the wavelength of spectra.
+  It can if it's the only such dimension, it has a coordinate variable on it (e.g. wavelength(wavelength)), and the data has no depth.
+  Otherwise each such dimension gets a warning that says why it can't be stored, and the result is `None`.
+  """
+  other_dims: dict[str, list[str]] = {}
+  for v in data:
+    for dim in v.dimensions:
+      if dim not in time_dims | vertical_dims and ds.sizes[dim] > 1:
+        other_dims.setdefault(dim, []).append(v.source_name)
+
+  if not other_dims:
+    return None
+
+  coordinate_dims = {v.dimensions[0] for v in variables if v.role == VariableRole.coordinate and len(v.dimensions) == 1}
+  on_vertical = any(vertical_dims & set(v.dimensions) for v in data)
+
+  for dim, names in other_dims.items():
+    used = f"Dimension '{dim}' is neither time nor depth, used by {', '.join(names)}."
+    if len(other_dims) > 1:
+      warnings.append(f"{used} Besides time, a dataset can have one axis, but the data has {len(other_dims)}: {', '.join(other_dims)}.")
+    elif on_vertical:
+      warnings.append(f"{used} Besides time, a dataset can have one axis, depth or another one such as wavelength, but not both.")
+    elif dim not in coordinate_dims:
+      warnings.append(f"{used} As a timeSeries axis, it needs a coordinate variable on it, e.g. {dim}({dim}).")
+    else:
+      return dim
+  return None
 
 
 def file_location(ds: xr.Dataset) -> Location | None:
