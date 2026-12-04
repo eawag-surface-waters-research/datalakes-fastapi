@@ -26,6 +26,7 @@ class DataQuery(SQLModel):
   axis_min: float | None = Field(default=None, description="`axis_min` as given, `null` if it wasn't.")
   axis_max: float | None = Field(default=None, description="`axis_max` as given, `null` if it wasn't.")
   mask: bool
+  blocks: bool = Field(default=False, description="`blocks` as given.")
 
 
 class DataCoordinate(SQLModel):
@@ -60,7 +61,8 @@ class DataResponse(SQLModel):
   """
   A dataset's values, described by themselves. Coordinates and variables are keyed by name.
   A `timeSeries` has `coordinates` and `variables`, with an axis besides time among the coordinates if it has one (e.g. `wavelength`).
-  A `timeSeriesProfile` has `blocks` instead, one per period of constant depths.
+  A `timeSeriesProfile` has them too, with every depth of the periods in the time range, or with `blocks=true`, `blocks` instead,
+  one per period of constant depths.
   A `profile` has one cast: `profile`, and `coordinates` and `variables` on its samples.
   """
 
@@ -70,12 +72,16 @@ class DataResponse(SQLModel):
   query: DataQuery
   profile: ProfileRead | None = Field(default=None, description="`profile` only: the cast")
   coordinates: dict[str, DataCoordinate] | None = Field(
-    default=None, description="`timeSeries` and `profile` only. For a profile, every coordinate is on the cast's samples, `obs`."
+    default=None,
+    description="Not with `blocks=true`. For a profile, every coordinate is on the cast's samples, `obs`. For a `timeSeriesProfile`, "
+    "`depth` has every depth of the periods of constant depths that the time range touches, within `depth_min` and `depth_max`.",
   )
-  variables: dict[str, DataVariable] | None = Field(default=None, description="`timeSeries` and `profile` only.")
+  variables: dict[str, DataVariable] | None = Field(
+    default=None, description="Not with `blocks=true`. For a `timeSeriesProfile`, `null` where a period didn't have a depth."
+  )
   blocks: list[DataBlock] | None = Field(
     default=None,
-    description="`timeSeriesProfile` only: one block per period of constant depths that the time range touches, in time order. "
+    description="`timeSeriesProfile` with `blocks=true` only: one block per period of constant depths that the time range touches, in time order. "
     "Each block has the time steps of its period and only the depths of its period within `depth_min` and `depth_max`. "
     "Empty if the time range has no data.",
   )

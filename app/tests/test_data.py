@@ -191,6 +191,7 @@ async def test_whole_dataset_by_default(client, time_series):
       "axis_min": None,
       "axis_max": None,
       "mask": False,
+      "blocks": False,
     },
   }
 
@@ -411,7 +412,7 @@ async def test_profile_values_match_the_source_files(client, thermistor_chain):
     first, last = sorted(rng.integers(0, len(times), 2))
     depth_min, depth_max = sorted(rng.choice([0.0, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0], 2))
     params = {"start": iso(times[first]), "end": iso(times[last]), "depth_min": depth_min, "depth_max": depth_max}
-    response = await get_data(client, thermistor_chain.dataset.id, **params)
+    response = await get_data(client, thermistor_chain.dataset.id, blocks=True, **params)
     assert response.status_code == 200, params
 
     # a.nc has the first 288 time steps with DEPTHS_1, b.nc the rest with DEPTHS_2
@@ -437,7 +438,7 @@ async def test_profile_values_match_the_source_files(client, thermistor_chain):
 
 
 async def test_profile_shape(client, thermistor_chain):
-  response = await get_data(client, thermistor_chain.dataset.id)
+  response = await get_data(client, thermistor_chain.dataset.id, blocks=True)
   assert response.status_code == 200
   body = response.json()
   assert body["feature_type"] == "timeSeriesProfile"
@@ -458,14 +459,14 @@ async def test_profile_shape(client, thermistor_chain):
 
 
 async def test_a_window_within_one_period_has_one_block_with_its_depths(client, thermistor_chain):
-  response = await get_data(client, thermistor_chain.dataset.id, start="2024-01-03", variables="temperature")
+  response = await get_data(client, thermistor_chain.dataset.id, blocks=True, start="2024-01-03", variables="temperature")
   assert response.status_code == 200
   [block] = blocks(response.json())
   assert block["coordinates"]["depth"]["values"] == DEPTHS_2  # no 1.0 m, which only the earlier file has
 
 
 async def test_depth_range(client, thermistor_chain):
-  response = await get_data(client, thermistor_chain.dataset.id, depth_min=1, depth_max=2, end="2023-12-31T00:00:00Z")
+  response = await get_data(client, thermistor_chain.dataset.id, blocks=True, depth_min=1, depth_max=2, end="2023-12-31T00:00:00Z")
   assert response.status_code == 200
   body = response.json()
   assert (body["query"]["depth_min"], body["query"]["depth_max"]) == (1, 2)
@@ -476,7 +477,7 @@ async def test_depth_range(client, thermistor_chain):
 
 
 async def test_periods_with_the_same_depths_in_the_range_are_one_block(client, thermistor_chain):
-  response = await get_data(client, thermistor_chain.dataset.id, depth_max=0.5)  # both files have 0.5 m, and differ deeper
+  response = await get_data(client, thermistor_chain.dataset.id, blocks=True, depth_max=0.5)  # both files have 0.5 m, and differ deeper
   assert response.status_code == 200
   [block] = blocks(response.json())
   assert block["coordinates"]["depth"]["values"] == [0.5]
@@ -485,7 +486,7 @@ async def test_periods_with_the_same_depths_in_the_range_are_one_block(client, t
 
 async def test_depth_range_without_depths(client, thermistor_chain):
   """The block stays: variables with depth have no values left, the others keep theirs."""
-  response = await get_data(client, thermistor_chain.dataset.id, depth_min=10, end="2023-12-31T00:10:00Z")
+  response = await get_data(client, thermistor_chain.dataset.id, blocks=True, depth_min=10, end="2023-12-31T00:10:00Z")
   assert response.status_code == 200
   [block] = blocks(response.json())
   assert block["coordinates"]["depth"]["values"] == []
@@ -494,7 +495,7 @@ async def test_depth_range_without_depths(client, thermistor_chain):
 
 
 async def test_window_without_data_has_no_blocks(client, thermistor_chain):
-  response = await get_data(client, thermistor_chain.dataset.id, start="2030-01-01")
+  response = await get_data(client, thermistor_chain.dataset.id, blocks=True, start="2030-01-01")
   assert response.status_code == 200
   assert blocks(response.json()) == []
 
@@ -692,10 +693,67 @@ async def test_a_flag_added_since_the_build_masks_nothing(client, session, time_
   assert set(body["variables"]["wind_speed_qual"]["values"]) == {None}
 
 
+async def test_profile_values_on_the_union_of_depths_match_the_source_files(client, thermistor_chain):
+  """
+  The golden test for a timeSeriesProfile without blocks: one depth axis with the depths of the files the window touches, in the
+  depth range, and null where a file didn't have a depth.
+  """
+  source = thermistor_chain.source
+  times = source.time.values
+  rng = np.random.default_rng(4)
+  for _ in range(20):
+    first, last = sorted(rng.integers(0, len(times), 2))
+    depth_min, depth_max = sorted(rng.choice([0.0, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0], 2))
+    params = {"start": iso(times[first]), "end": iso(times[last]), "depth_min": depth_min, "depth_max": depth_max}
+    response = await get_data(client, thermistor_chain.dataset.id, **params)
+    assert response.status_code == 200, params
+    body = response.json()
+    assert "blocks" not in body and body["query"]["blocks"] is False
+
+    # a.nc has the first 288 time steps with DEPTHS_1, b.nc the rest with DEPTHS_2
+    touched = [depths for start, end, depths in [(0, 288, DEPTHS_1), (288, len(times), DEPTHS_2)] if max(first, start) < min(last + 1, end)]
+    depths = sorted({depth for file_depths in touched for depth in file_depths if depth_min <= depth <= depth_max})
+    expected = source.isel(time=slice(first, last + 1)).sel(depth=depths)
+    assert body["coordinates"]["time"]["values"] == [iso(time) for time in expected.time.values], params
+    assert body["coordinates"]["depth"]["values"] == depths, params
+    assert body["variables"]["temperature"]["values"] == nulls(expected.temp.values), params
+    assert body["variables"]["surface_temperature"]["values"] == nulls(expected.surfacetemp.values), params
+
+
+async def test_profile_without_blocks_has_every_depth_with_nulls(client, thermistor_chain):
+  response = await get_data(client, thermistor_chain.dataset.id, variables="temperature")
+  assert response.status_code == 200
+  body = response.json()
+  assert body["coordinates"]["depth"] == {"unit": "m", "dimensions": ["depth"], "values": ALL_DEPTHS}
+  values = np.array(body["variables"]["temperature"]["values"], dtype="float64")
+  assert values.shape == (288 + 144, len(ALL_DEPTHS))
+  assert np.isnan(values[:288, ALL_DEPTHS.index(1.5)]).all()  # only the later file has 1.5 m
+  assert np.isnan(values[288:, ALL_DEPTHS.index(1.0)]).all()  # only the earlier file has 1.0 m
+
+
+async def test_profile_without_blocks_has_only_the_depths_of_the_window(client, thermistor_chain):
+  response = await get_data(client, thermistor_chain.dataset.id, start="2024-01-03", variables="temperature")
+  assert response.status_code == 200
+  assert response.json()["coordinates"]["depth"]["values"] == DEPTHS_2  # no 1.0 m, which only the earlier file has
+
+
+async def test_profile_without_blocks_and_without_data(client, thermistor_chain):
+  response = await get_data(client, thermistor_chain.dataset.id, start="2030-01-01", variables="temperature")
+  assert response.status_code == 200
+  body = response.json()
+  assert body["coordinates"]["time"]["values"] == body["coordinates"]["depth"]["values"] == body["variables"]["temperature"]["values"] == []
+
+
+async def test_blocks_only_for_time_series_profiles(client, time_series):
+  response = await get_data(client, time_series.dataset.id, blocks=True)
+  assert response.status_code == 400
+  assert response.json()["code"] == "blocks_not_supported"
+
+
 async def test_mask_profile(client, thermistor_chain):
   """The flag masks single values, at the depths of each block."""
   source = thermistor_chain.source
-  response = await get_data(client, thermistor_chain.dataset.id, mask=True, variables="temperature,surface_temperature")
+  response = await get_data(client, thermistor_chain.dataset.id, blocks=True, mask=True, variables="temperature,surface_temperature")
   assert response.status_code == 200
   expected = masked(source.temp, source.temp_qual).transpose("time", "depth")
   first, second = blocks(response.json())
@@ -744,11 +802,17 @@ async def test_binary_time_series_has_the_values_of_the_json(client, time_series
 
 @pytest.mark.parametrize("mask", [False, True])
 async def test_binary_profile_has_the_values_of_the_json(client, thermistor_chain, mask):
-  await check_binary_matches_json(client, thermistor_chain.dataset, sections_expected=2, mask=mask)  # the window spans the change of depths
+  await check_binary_matches_json(client, thermistor_chain.dataset, sections_expected=1, mask=mask)
 
 
-async def check_binary_matches_json(client, dataset: Dataset, sections_expected: int, mask: bool) -> None:
-  params = {"start": "2023-12-31T23:00:00Z", "end": "2024-01-03T01:00:00Z", "mask": mask}
+@pytest.mark.parametrize("mask", [False, True])
+async def test_binary_profile_blocks_have_the_values_of_the_json(client, thermistor_chain, mask):
+  # the window spans the change of depths
+  await check_binary_matches_json(client, thermistor_chain.dataset, sections_expected=2, mask=mask, blocks=True)
+
+
+async def check_binary_matches_json(client, dataset: Dataset, sections_expected: int, mask: bool, **extra) -> None:
+  params = {"start": "2023-12-31T23:00:00Z", "end": "2024-01-03T01:00:00Z", "mask": mask, **extra}
   json_body = (await get_data(client, dataset.id, **params)).json()
   response = await get_data(client, dataset.id, format="binary", **params)
   assert response.status_code == 200
@@ -790,7 +854,7 @@ async def test_binary_spectra_have_the_values_of_the_json(client, spectrometer, 
 
 
 async def test_binary_without_data(client, thermistor_chain):
-  response = await get_data(client, thermistor_chain.dataset.id, format="binary", start="2030-01-01", variables="temperature")
+  response = await get_data(client, thermistor_chain.dataset.id, blocks=True, format="binary", start="2030-01-01", variables="temperature")
   assert response.status_code == 200
   header, found = decode(response.content)
   assert (header["blocks"], found) == ([], [])

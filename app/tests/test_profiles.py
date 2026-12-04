@@ -357,6 +357,7 @@ async def test_latest_cast_without_a_selection(client, casts):
     "axis_min": None,
     "axis_max": None,
     "mask": False,
+    "blocks": False,
   }
   assert body["profile"] == {"time": TIMES[3], "latitude": 46.5, "longitude": 6.6, "depth_min": 0.5, "depth_max": 3.0, "levels": 2}
   assert body["coordinates"] == {

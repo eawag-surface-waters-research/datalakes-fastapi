@@ -104,27 +104,52 @@ def split_by_depths(data: Data, periods: list[DepthPeriod]) -> list[Data]:
   if not periods:
     return [data] if len(data.times) else []  # no depths in the file index
 
-  # the time steps of a period run from its start to the next period's start. The first one also takes any earlier time steps
-  starts = np.array([_datetime64(period.start) for period in periods[1:]], dtype="datetime64[ns]")
-  bounds = [0, *np.searchsorted(data.times, starts, side="left").tolist(), len(data.times)]
-
   # the rows (time steps) and columns (depths) of each part
   slices: list[tuple[int, int, np.ndarray]] = []
-  for period, first, last in zip(periods, bounds[:-1], bounds[1:], strict=True):
-    if first == last:
-      continue  # no time steps in this period
-    columns = np.isin(data.axis, period.depths)  # the depths of the period among the requested ones
-
+  for first, last, columns in _period_slices(data, periods):
     if slices and np.array_equal(slices[-1][2], columns):
       slices[-1] = (slices[-1][0], last, columns)  # the same depths as the part before, so it continues
     else:  # a new part
       slices.append((first, last, columns))
 
-  parts = []
-  for first, last, columns in slices:
-    values = {name: array[first:last, columns] if array.ndim == 2 else array[first:last] for name, array in data.values.items()}
-    parts.append(Data(times=data.times[first:last], axis=data.axis[columns], values=values))
-  return parts
+  return [_select(data, slice(first, last), columns) for first, last, columns in slices]
+
+
+def merge_depths(data: Data, periods: list[DepthPeriod]) -> Data:
+  """
+  A `timeSeriesProfile`'s data on one depth axis: the union of the depths of the periods that have time steps in it.
+  The values are NaN where a period didn't have a depth.
+  """
+  assert data.axis is not None  # the depth axis
+  columns = np.zeros(len(data.axis), dtype=bool)  # no time steps, no depths
+  if not periods:
+    return data if len(data.times) else _select(data, slice(None), columns)  # no depths in the file index
+
+  for _, _, period_columns in _period_slices(data, periods):
+    columns |= period_columns
+  return _select(data, slice(None), columns)
+
+
+def _period_slices(data: Data, periods: list[DepthPeriod]) -> list[tuple[int, int, np.ndarray]]:
+  """
+  The rows (time steps, from first to last) and the columns (a mask of the depths) of each period that has time steps in the data.
+  """
+  assert data.axis is not None
+  # the time steps of a period run from its start to the next period's start. The first one also takes any earlier time steps
+  starts = np.array([_datetime64(period.start) for period in periods[1:]], dtype="datetime64[ns]")
+  bounds = [0, *np.searchsorted(data.times, starts, side="left").tolist(), len(data.times)]
+  return [
+    (first, last, np.isin(data.axis, period.depths))  # the depths of the period among the requested ones
+    for period, first, last in zip(periods, bounds[:-1], bounds[1:], strict=True)
+    if first < last  # periods without time steps are left out
+  ]
+
+
+def _select(data: Data, rows: slice, columns: np.ndarray) -> Data:
+  """The data on some of its time steps and depths."""
+  assert data.axis is not None
+  values = {name: array[rows, columns] if array.ndim == 2 else array[rows] for name, array in data.values.items()}
+  return Data(times=data.times[rows], axis=data.axis[columns], values=values)
 
 
 @dataclass

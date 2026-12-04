@@ -19,7 +19,7 @@ from app.inspection import utc_datetime
 from app.models import Dataset, File, Parameter, Variable
 from app.openapi import PUBLIC_TAG
 from app.params import After, Before, Nearest, parse_cast_selection, parse_time_range
-from app.reading import CastData, Data, in_read_pool, mask_flagged, read_cast_data, read_data, select_samples, split_by_depths
+from app.reading import CastData, Data, in_read_pool, mask_flagged, merge_depths, read_cast_data, read_data, select_samples, split_by_depths
 from app.repos import snapshot_store
 from app.schemas.data import DataResponse
 
@@ -37,6 +37,7 @@ TIME_SERIES_PROFILE_EXAMPLE = {
     "depth_min": 0,
     "depth_max": 1.5,
     "mask": False,
+    "blocks": True,
   },
   "blocks": [
     {
@@ -54,6 +55,20 @@ TIME_SERIES_PROFILE_EXAMPLE = {
       "variables": {"temperature": {**TEMPERATURE_METADATA, "values": [[6.2, 6.0, 5.9]]}},
     },
   ],
+}
+
+TIME_SERIES_PROFILE_UNION_EXAMPLE = {
+  **{key: value for key, value in TIME_SERIES_PROFILE_EXAMPLE.items() if key != "blocks"},
+  "query": {**TIME_SERIES_PROFILE_EXAMPLE["query"], "blocks": False},
+  "coordinates": {
+    "time": {
+      "unit": "UTC",
+      "dimensions": ["time"],
+      "values": ["2024-03-01T00:00:00.000Z", "2024-03-01T00:10:00.000Z", "2024-03-01T00:20:00.000Z"],
+    },
+    "depth": {"unit": "m", "dimensions": ["depth"], "values": [0.5, 1.0, 1.5]},
+  },
+  "variables": {"temperature": {**TEMPERATURE_METADATA, "values": [[6.1, None, 5.9], [6.1, None, None], [6.2, 6.0, 5.9]]}},
 }
 
 TIME_SERIES_EXAMPLE = {
@@ -158,6 +173,13 @@ Mask = Annotated[
   bool,
   Query(description="Replace the values flagged as bad with `null`."),
 ]
+Blocks = Annotated[
+  bool,
+  Query(
+    description="`timeSeriesProfile` only: split the data into `blocks`, one per period of constant depths, each with only its depths. "
+    "Without it, the data has one depth axis with every depth of the periods in the time range, and `null` where a period didn't have a depth.",
+  ),
+]
 Format = Annotated[
   DataFormat,
   Query(description="`json`, `binary` or `csv`. `csv` is only for `timeSeries` and `profile` datasets."),
@@ -184,6 +206,10 @@ IfNoneMatch = Annotated[
             "timeSeries": {"summary": "A weather station (timeSeries)", "value": TIME_SERIES_EXAMPLE},
             "timeSeriesProfile": {
               "summary": "A thermistor chain (timeSeriesProfile), 0–1.5 m, with a sensor added",
+              "value": TIME_SERIES_PROFILE_UNION_EXAMPLE,
+            },
+            "timeSeriesProfileBlocks": {
+              "summary": "The same thermistor chain with blocks=true",
               "value": TIME_SERIES_PROFILE_EXAMPLE,
             },
             "profile": {"summary": "The CTD cast closest to 2024-05-15 (profile), 0–1.5 m", "value": PROFILE_EXAMPLE},
@@ -198,7 +224,7 @@ IfNoneMatch = Annotated[
       "description": "The request makes no sense for this dataset, e.g. `start` is after `end`, a variable it doesn't have, "
       "a depth range for a dataset without depth, an axis range for a dataset without an axis besides time and depth, "
       "`format=csv` for a `timeSeriesProfile` or a `timeSeries` with an axis, `nearest`, `before` or `after` for a dataset that "
-      "isn't a `profile`, or `start` and `end` for one that is.",
+      "isn't a `profile`, `start` and `end` for one that is, or `blocks=true` for a dataset that isn't a `timeSeriesProfile`.",
     },
     404: {
       "model": ErrorResponse,
@@ -220,6 +246,7 @@ async def get_data(
   before: Before = None,
   after: After = None,
   mask: Mask = False,
+  blocks: Blocks = False,
   format: Format = DataFormat.json,
   if_none_match: IfNoneMatch = None,
 ):
@@ -231,14 +258,15 @@ async def get_data(
     wavelength of spectra. The axis is a coordinate, and `axis_min` and `axis_max` select a range of it. Where a file didn't have a value of the axis, the
     values are `null`.
   - `timeSeriesProfile`: variables have the dimensions `time` and `depth`, or only `time` (e.g. a surface temperature). The depths can
-    change over time, so instead of `coordinates` and `variables`, the response has
-    `blocks`: one per period of constant depths that the time range touches, in time order. Each block has `coordinates` and
-    `variables` like a `timeSeries` response, with the time steps of its period and only its depths within `depth_min` and
-    `depth_max`.
+    change over time (e.g. a sensor added). By default, the depth coordinate has every depth of the periods the time range touches,
+    and the values are `null` where a period didn't have a depth. With `blocks=true`, instead of
+    `coordinates` and `variables`, the response has `blocks`: one per period of constant depths that the time range touches, in time
+    order. Each block has `coordinates` and `variables` like a `timeSeries` response, with the time steps of its period and only its
+    depths within `depth_min` and `depth_max`.
   - `profile`: one cast. Without `nearest`, `before` or `after`, the latest cast. `nearest` selects the cast closest to a
     time, `before` and `after` the closest cast strictly before or after it. `start` and `end` can't be used.
 
-  A time range without data returns empty arrays (no blocks for a `timeSeriesProfile`). Missing values are `null`.
+  A time range without data returns empty arrays (no blocks with `blocks=true`). Missing values are `null`.
 
   **Masking:** With `mask=true`, the values flagged as bad are replaced by `null`. A non-zero flag means bad.
 
@@ -270,6 +298,7 @@ async def get_data(
     raise ApiError(404, "no_data", f"Dataset {dataset_id} has no data yet. Sync it first.")
   if dataset.feature_type == FeatureType.profile:
     check_axis_range(dataset_id, None, axis_min, axis_max)
+    check_blocks(dataset_id, dataset.feature_type, blocks)
     return await cast_data(session, dataset, variables, start, end, nearest, before, after, depth_min, depth_max, mask, format, if_none_match)
   if nearest is not None or before is not None or after is not None:
     raise ApiError(
@@ -284,6 +313,7 @@ async def get_data(
       f"Dataset {dataset_id} is a {dataset.feature_type} dataset. CSV is only for timeSeries and profile datasets.",
     )
 
+  check_blocks(dataset_id, dataset.feature_type, blocks)
   start_time, end_time = parse_time_range(start, end)
   dataset_variables = list((await session.exec(select(Variable).where(Variable.dataset_id == dataset_id).order_by(col(Variable.id)))).all())
 
@@ -331,6 +361,7 @@ async def get_data(
       "axis_min": axis_min,
       "axis_max": axis_max,
       "mask": mask,
+      "blocks": blocks,
     },
   }
 
@@ -349,7 +380,8 @@ async def get_data(
   }
   if axis is not None:
     section["coordinates"][axis.name] = {"unit": axis.unit, "dimensions": [axis.name], "values": None}
-  # a timeSeriesProfile's depths can change over time, so its data is split into blocks. The values of another axis are on one axis
+  # a timeSeriesProfile's depths can change over time, so its data is cut to the depths of its periods, in blocks or on one axis.
+  # The values of another axis are on one axis
   periods = None if depth is None else await load_depth_periods(session, dataset_id, start_time, end_time)
 
   # with `mask`, the flags of the selected data variables need to be read too
@@ -360,7 +392,7 @@ async def get_data(
   names = {variable.name: has_axis(variable, axis) for variable in to_read}
   flag_names = {name: [flag.name for flag in flag_list] for name, flag_list in flags.items()}
   read = (dataset_id, dataset.snapshot_id, time_variable.name, names, start_time, end_time, axis, *axis_range)
-  content = await in_read_pool(read_body, format, body, section, periods, flag_names, *read)
+  content = await in_read_pool(read_body, format, body, section, periods, blocks, flag_names, *read)
   return Response(content=content, media_type=MEDIA_TYPES[format], headers={"ETag": etag})
 
 
@@ -434,6 +466,7 @@ async def cast_data(
       "axis_min": None,
       "axis_max": None,
       "mask": mask,
+      "blocks": False,
     },
     "profile": {
       "time": iso_time(cast_time),
@@ -533,6 +566,13 @@ def check_depth_range(dataset_id: int, depth: Variable | None, depth_min: float 
     raise ApiError(400, "invalid_depth_range", f"depth_min ({depth_min:g}) is deeper than depth_max ({depth_max:g})")
 
 
+def check_blocks(dataset_id: int, feature_type: FeatureType | None, blocks: bool) -> None:
+  if blocks and feature_type != FeatureType.time_series_profile:
+    raise ApiError(
+      400, "blocks_not_supported", f"Dataset {dataset_id} is a {feature_type} dataset. Only timeSeriesProfile datasets can be split into blocks."
+    )
+
+
 def check_axis_range(dataset_id: int, axis: Variable | None, axis_min: float | None, axis_max: float | None) -> None:
   """`axis` is the dataset's axis besides time and depth (e.g. wavelength), `None` if it has none."""
   if axis is None and (axis_min is not None or axis_max is not None):
@@ -602,6 +642,7 @@ def read_body(
   body: dict[str, Any],
   section: dict[str, Any],
   periods: list[DepthPeriod] | None,
+  blocks: bool,
   flags: dict[str, list[str]],
   dataset_id: int,
   snapshot_id: str,
@@ -616,7 +657,8 @@ def read_body(
   """
   Reads the values of the variables from the dataset's snapshot, puts them into the body, and returns it in the format.
   `axis` is the dataset's second axis (a depth, or e.g. a wavelength), read between `axis_min` and `axis_max`.
-  Without depth `periods` (a timeSeries), the data is one part at the top of the body. With them, it's split into `blocks`.
+  Without depth `periods` (a timeSeries), the data is one part at the top of the body. With them, it's split into `blocks` if
+  `blocks` is set, else it's one part on the union of the periods' depths.
   With `flags` (data variable -> its flag variables), the flagged values are masked first.
   """
   axis_name = axis.name if axis else None
@@ -626,8 +668,10 @@ def read_body(
     data.values = {name: data.values[name] for name in section["variables"]}  # remove the flags that were read but aren't returned
   if periods is None:
     body |= fill(section, data, time_name, axis_name)
-  else:
+  elif blocks:
     body["blocks"] = [fill(section, part, time_name, axis_name) for part in split_by_depths(data, periods)]
+  else:
+    body |= fill(section, merge_depths(data, periods), time_name, axis_name)
 
   if format == DataFormat.binary:
     return binary_body(body, time_name)
