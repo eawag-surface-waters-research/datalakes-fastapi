@@ -106,7 +106,7 @@ def inspect_file(path: Path, sample_size: int = SAMPLE_SIZE) -> InspectResult:
       variables.append(
         InspectedVariable(
           source_name=source_name,
-          name=_suggest_name(source_name, taken),
+          key=_suggest_key(source_name, taken),
           role=role,
           dimensions=[str(dim) for dim in var.dims],
           unit=unit,
@@ -317,8 +317,8 @@ def _check_unit_spelling(variables: list[InspectedVariable], warnings: list[str]
       warnings.append(f"Units {sorted(found)} are spelled differently in the same file. Pick one spelling for the variables.")
 
 
-def _suggest_name(source_name: str, taken: set[str]) -> str:
-  """Suggests a variable name from the source_name, lowercased and with non-alphanumeric characters replaced by underscores. Ensures uniqueness."""
+def _suggest_key(source_name: str, taken: set[str]) -> str:
+  """Suggests a variable key from the source_name, lowercased and with non-alphanumeric characters replaced by underscores. Ensures uniqueness."""
   name = (
     re.sub(r"[^a-z0-9]+", "_", source_name.lower()).strip("_") or "variable"
   )  # replace non-alphanumeric with underscores, lowercase, and strip leading/trailing underscores. "variable" is used as the fallback
@@ -336,14 +336,14 @@ def _suggest_name(source_name: str, taken: set[str]) -> str:
 
 def _link_flags(ds: xr.Dataset, variables: list[InspectedVariable]) -> None:
   """Sets `flag_for` from the CF `ancillary_variables` attribute, or from names like temp_qual. Only data variables can be flagged."""
-  names = {v.source_name: v.name for v in variables if v.role == VariableRole.data}
+  names = {v.source_name: v.key for v in variables if v.role == VariableRole.data}
   flags = {v.source_name: v for v in variables if v.role == VariableRole.flag}
   for v in variables:
     if v.role != VariableRole.data:
       continue
     for flag in str(ds.variables[v.source_name].attrs.get("ancillary_variables", "")).split():
       if flag in flags:
-        flags[flag].flag_for = v.name
+        flags[flag].flag_for = v.key
   for flag in flags.values():
     if flag.flag_for is not None:
       continue

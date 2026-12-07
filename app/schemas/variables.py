@@ -7,16 +7,16 @@ from sqlmodel import Field, SQLModel
 
 from app.enums import VariableRole
 from app.errors import invalid
+from app.schemas.vocabularies import KEY_PATTERN
 from app.sql import enum_type
 
-NAME_PATTERN = r"^[a-z][a-z0-9_]*$"
 DETAIL_DESCRIPTION = "Tells apart variables of the same parameter, e.g. `at 2m` and `at 4m` for two air temperatures."
 
 
 class VariableCommon(SQLModel):
   """The fields of a variable that inspect also suggests: all but `parameter_id`, for which inspect suggests several candidates."""
 
-  name: str = Field(schema_extra={"pattern": NAME_PATTERN})
+  key: str = Field(schema_extra={"pattern": KEY_PATTERN})
   source_name: str
   role: VariableRole = Field(sa_type=enum_type(VariableRole, "variable_role"))
   dimensions: list[str] = Field(min_length=1, sa_type=ARRAY(sa.String))
@@ -55,7 +55,7 @@ class VariableUpdate(SQLModel):
 
   model_config = ConfigDict(extra="forbid")  # type: ignore[assignment]
 
-  name: str | None = Field(default=None, schema_extra={"pattern": NAME_PATTERN})
+  key: str | None = Field(default=None, schema_extra={"pattern": KEY_PATTERN})
   source_name: str | None = None
   role: VariableRole | None = None
   dimensions: list[str] | None = Field(default=None, min_length=1)
@@ -73,10 +73,10 @@ class VariableUpdate(SQLModel):
       raise invalid("legacy_axis can't be changed: it can only be set when the variable is added")
     return data
 
-  @field_validator("name", "source_name", "role", "dimensions")
+  @field_validator("key", "source_name", "role", "dimensions")
   @classmethod
   def not_null(cls, value: Any) -> Any:
-    # only runs for fields that were sent, so a missing `name` is fine but `"name": null` isn't
+    # only runs for fields that were sent, so a missing `key` is fine but `"key": null` isn't
     if value is None:
       raise invalid("Can't be null")
     return value

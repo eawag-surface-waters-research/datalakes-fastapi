@@ -23,10 +23,10 @@ REFERENCES: dict[str, Reference] = {
 AXIS_ROLES = (VariableRole.time, VariableRole.coordinate)  # the roles a dimension can name
 VARIABLE_FIELDS = set(VariableBase.model_fields)  # the fields of a variable that can be set, without `id`, `dataset_id` and `legacy_axis`
 
-TIME = {"name": "time", "source_name": "time", "role": "time", "dimensions": ["time"], "parameter_id": 1}
-DEPTH = {"name": "depth", "source_name": "depth", "role": "coordinate", "dimensions": ["depth"], "unit": "m", "parameter_id": 2}
+TIME = {"key": "time", "source_name": "time", "role": "time", "dimensions": ["time"], "parameter_id": 1}
+DEPTH = {"key": "depth", "source_name": "depth", "role": "coordinate", "dimensions": ["depth"], "unit": "m", "parameter_id": 2}
 TEMPERATURE = {
-  "name": "temperature",
+  "key": "temperature",
   "source_name": "temp",
   "role": "data",
   "dimensions": ["time", "depth"],
@@ -36,7 +36,7 @@ TEMPERATURE = {
   "decoding": {"missing_values": [-9999]},
 }
 TEMPERATURE_FLAG = {
-  "name": "temperature_qual",
+  "key": "temperature_qual",
   "source_name": "temp_qual",
   "role": "flag",
   "dimensions": ["time", "depth"],
@@ -45,7 +45,7 @@ TEMPERATURE_FLAG = {
 }
 
 AIR_TEMPERATURE_2M = {
-  "name": "air_temperature_2m",
+  "key": "air_temperature_2m",
   "source_name": "AirTC_2m",
   "role": "data",
   "dimensions": ["time"],
@@ -99,19 +99,19 @@ async def get_dataset(session: SessionDep, dataset_id: int) -> Dataset:
 
 
 def invalid_variable(variable: VariableBase, detail: str) -> ApiError:
-  return ApiError(422, "validation_error", f"{variable.name}: {detail}")
+  return ApiError(422, "validation_error", f"{variable.key}: {detail}")
 
 
 def check_variables(dataset_id: int, variables: list[VariableBase]) -> None:
   """
-  Checks a dataset's variables as a whole, as they will be stored: each name is used once, each dimension names a time or coordinate variable,
+  Checks a dataset's variables as a whole, as they will be stored: each key is used once, each dimension names a time or coordinate variable,
   and each flag variable names a data variable in `flag_for` and has its dimensions, so that it can mask it.
   """
-  for name, count in Counter(v.name for v in variables).items():
+  for key, count in Counter(v.key for v in variables).items():
     if count > 1:
-      raise ApiError(422, "validation_error", f"Variable name '{name}' is used more than once")
-  axes = {v.name for v in variables if v.role in AXIS_ROLES}
-  data = {v.name: v for v in variables if v.role == VariableRole.data}
+      raise ApiError(422, "validation_error", f"Variable key '{key}' is used more than once")
+  axes = {v.key for v in variables if v.role in AXIS_ROLES}
+  data = {v.key: v for v in variables if v.role == VariableRole.data}
 
   for variable in variables:
     for dimension, count in Counter(variable.dimensions).items():
@@ -122,12 +122,12 @@ def check_variables(dataset_id: int, variables: list[VariableBase]) -> None:
 
     if variable.role == VariableRole.flag:
       if variable.flag_for is None:
-        raise invalid_variable(variable, "a flag variable needs flag_for, the name of the data variable it flags")
+        raise invalid_variable(variable, "a flag variable needs flag_for, the key of the data variable it flags")
       if variable.flag_for not in data:
         raise invalid_variable(variable, f"flag_for '{variable.flag_for}' is not a data variable of dataset {dataset_id}")
       flagged = data[variable.flag_for]
       if set(variable.dimensions) != set(flagged.dimensions):
-        raise invalid_variable(variable, f"a flag needs the dimensions of the variable it flags: {flagged.name} has {', '.join(flagged.dimensions)}")
+        raise invalid_variable(variable, f"a flag needs the dimensions of the variable it flags: {flagged.key} has {', '.join(flagged.dimensions)}")
     elif variable.flag_for is not None:
       raise invalid_variable(variable, "only flag variables can have flag_for")
 
@@ -193,14 +193,14 @@ async def list_variables(dataset_id: int, session: SessionDep):
     **CONFLICT_RESPONSE,
     422: {
       "model": ErrorResponse,
-      "description": "The variables are invalid, e.g. a name is used twice or a dimension doesn't name a coordinate, or the dataset is a link dataset.",
+      "description": "The variables are invalid, e.g. a key is used twice or a dimension doesn't name a coordinate, or the dataset is a link dataset.",
       "content": {
         "application/json": {
           "examples": {
             "unknown_dimension": UNKNOWN_DIMENSION_EXAMPLE,
-            "duplicate_name": {
-              "summary": "Two variables have the same name",
-              "value": {"detail": "Variable name 'temperature' is used more than once", "code": "validation_error"},
+            "duplicate_key": {
+              "summary": "Two variables have the same key",
+              "value": {"detail": "Variable key 'temperature' is used more than once", "code": "validation_error"},
             },
             "duplicate_legacy_axis": {
               "summary": "Two variables have the same legacy_axis",
@@ -227,13 +227,13 @@ async def set_variables(
   Sets all of the dataset's variables at once.
 
   The list is checked as a whole:
-  - each `name` is used once, and so is each `legacy_axis`,
+  - each `key` is used once, and so is each `legacy_axis`,
   - each of the `dimensions` names a `time` or `coordinate` variable of the list (a coordinate can name itself),
   - a `flag` variable names a `data` variable of the list in `flag_for`, and has the same `dimensions` as it,
   - `parameter_id` exists in the parameters vocabulary.
 
-  Variables are matched to the stored ones by `name`. A stored variable with the same name is updated and keeps its `id`,
-  a new name adds a variable, and a stored variable whose name isn't in the list is removed. An empty list removes all variables.
+  Variables are matched to the stored ones by `key`. A stored variable with the same key is updated and keeps its `id`,
+  a new key adds a variable, and a stored variable whose key isn't in the list is removed. An empty list removes all variables.
 
   `legacy_axis` is the variable's axis in the old API (e.g. `z1`), so that old links keep working.
   It can only be set when a variable is added. A stored variable keeps its `legacy_axis`: leave it out or send the same value.
@@ -251,26 +251,26 @@ async def set_variables(
 
   check_variables(dataset_id, list(variables))
 
-  stored = {v.name: v for v in await stored_variables(session, dataset_id)}
+  stored = {v.key: v for v in await stored_variables(session, dataset_id)}
 
   # legacy_axis can only be set when a variable is added: an existing variable keeps its own
   for variable in variables:
-    existing = stored.get(variable.name)
+    existing = stored.get(variable.key)
     if existing is not None and "legacy_axis" in variable.model_fields_set and variable.legacy_axis != existing.legacy_axis:
       raise invalid_variable(variable, f"legacy_axis can't be changed on an existing variable (it is {existing.legacy_axis or 'null'})")
 
-  legacy_axes = {v.name: stored[v.name].legacy_axis if v.name in stored else v.legacy_axis for v in variables}
+  legacy_axes = {v.key: stored[v.key].legacy_axis if v.key in stored else v.legacy_axis for v in variables}
   for axis, count in Counter(axis for axis in legacy_axes.values() if axis is not None).items():  # each legacy_axis is used at most once
     if count > 1:
-      variable_name_users = [name for name, used in legacy_axes.items() if used == axis]
-      raise ApiError(422, "validation_error", f"legacy_axis '{axis}' is used by more than one variable: {', '.join(variable_name_users)}")
+      users = [key for key, used in legacy_axes.items() if used == axis]
+      raise ApiError(422, "validation_error", f"legacy_axis '{axis}' is used by more than one variable: {', '.join(users)}")
 
   for variable in variables:
     await check_references(session, variable, REFERENCES)
 
   # Delete the removed variables before adding the new ones, as a new variable can take a removed one's legacy_axis,
   # and the unique constraint on (dataset_id, legacy_axis) is checked row by row.
-  removed = [v for name, v in stored.items() if name not in legacy_axes]
+  removed = [v for key, v in stored.items() if key not in legacy_axes]
   for variable in removed:
     await session.delete(variable)
   await session.flush()
@@ -278,7 +278,7 @@ async def set_variables(
   changed = bool(removed)
   result = []
   for variable in variables:
-    existing = stored.get(variable.name)
+    existing = stored.get(variable.key)
     if existing is None:
       existing = Variable.model_validate(variable, update={"dataset_id": dataset_id})
       changed = True
@@ -309,13 +309,13 @@ async def set_variables(
     **NOT_FOUND_RESPONSE,
     409: {
       "model": ErrorResponse,
-      "description": "The dataset already has a variable with this name or `legacy_axis`, or a fetch, sync or rebuild of it is queued or running.",
+      "description": "The dataset already has a variable with this key or `legacy_axis`, or a fetch, sync or rebuild of it is queued or running.",
       "content": {
         "application/json": {
           "examples": {
             "already_exists": {
-              "summary": "The name is taken",
-              "value": {"detail": "Dataset 123 already has a variable named temperature", "code": "already_exists"},
+              "summary": "The key is taken",
+              "value": {"detail": "Dataset 123 already has a variable with key temperature", "code": "already_exists"},
             },
             "legacy_axis_taken": {
               "summary": "The legacy_axis is taken",
@@ -354,9 +354,9 @@ async def create_variable(
 
   A variable is described by what it is:
   - `role`: `time` or `coordinate` for the axes the data runs along, `data` for measured values, `flag` for quality flags.
-  - `dimensions`: the names of the `time` and `coordinate` variables it runs along, in the order of the data. They must exist already, except
+  - `dimensions`: the keys of the `time` and `coordinate` variables it runs along, in the order of the data. They must exist already, except
     that a coordinate can name itself: `depth` has `["depth"]`. So add the time and coordinates first.
-  - `flag_for`: for a `flag` variable, the name of an existing `data` variable it flags. The flag has the same `dimensions` as that
+  - `flag_for`: for a `flag` variable, the key of an existing `data` variable it flags. The flag has the same `dimensions` as that
     variable. Other roles have no `flag_for`.
 
   `legacy_axis` is the variable's axis in the old API (e.g. `z1`), so that old links keep working. It's optional and unique within the dataset, and can't be changed once the variable exists.
@@ -372,10 +372,10 @@ async def create_variable(
   await ensure_no_active_job(session, dataset_id)
 
   stored = await stored_variables(session, dataset_id)
-  if any(v.name == variable.name for v in stored):
-    raise ApiError(409, "already_exists", f"Dataset {dataset_id} already has a variable named {variable.name}")
+  if any(v.key == variable.key for v in stored):
+    raise ApiError(409, "already_exists", f"Dataset {dataset_id} already has a variable with key {variable.key}")
   if variable.legacy_axis is not None and (owner := next((v for v in stored if v.legacy_axis == variable.legacy_axis), None)) is not None:
-    raise ApiError(409, "already_exists", f"Dataset {dataset_id} already has a variable with legacy_axis {variable.legacy_axis} ({owner.name})")
+    raise ApiError(409, "already_exists", f"Dataset {dataset_id} already has a variable with legacy_axis {variable.legacy_axis} ({owner.key})")
 
   check_variables(dataset_id, [*stored, variable])
   await check_references(session, variable, REFERENCES)
@@ -400,8 +400,8 @@ async def get_variable(session: SessionDep, dataset_id: int, variable_id: int) -
   return dataset, variable
 
 
-def renamed(names: list[str], old: str, new: str) -> list[str]:
-  return [new if name == old else name for name in names]
+def renamed(keys: list[str], old: str, new: str) -> list[str]:
+  return [new if key == old else key for key in keys]
 
 
 @router.patch(
@@ -416,13 +416,13 @@ def renamed(names: list[str], old: str, new: str) -> list[str]:
     404: {"model": ErrorResponse, "description": "The dataset or the variable doesn't exist."},
     409: {
       "model": ErrorResponse,
-      "description": "Another variable of the dataset already has this name, or a fetch, sync or rebuild of the dataset is queued or running.",
+      "description": "Another variable of the dataset already has this key, or a fetch, sync or rebuild of the dataset is queued or running.",
       "content": {
         "application/json": {
           "examples": {
             "already_exists": {
-              "summary": "The name is taken",
-              "value": {"detail": "Dataset 123 already has a variable named temperature", "code": "already_exists"},
+              "summary": "The key is taken",
+              "value": {"detail": "Dataset 123 already has a variable with key temperature", "code": "already_exists"},
             },
             "job_in_progress": {
               "summary": "A job of the dataset is running",
@@ -465,7 +465,7 @@ async def update_variable(
     Body(
       openapi_examples={
         "unit": {"summary": "Set the unit", "value": {"unit": "degC"}},
-        "rename": {"summary": "Rename a coordinate", "value": {"name": "depth_below_surface"}},
+        "rename": {"summary": "Change a coordinate's key", "value": {"key": "depth_below_surface"}},
       }
     ),
   ],
@@ -475,8 +475,8 @@ async def update_variable(
   Only the fields sent are changed, and `null` clears a field. `name`, `source_name`, `role` and `dimensions` can't be `null`.
   Increases the dataset's `version` if anything changed.
 
-  Renaming a coordinate also renames it in the `dimensions` of the variables that use it.
-  Renaming a data variable also renames it in the `flag_for` of its flag variables.
+  Changing a coordinate's key also changes it in the `dimensions` of the variables that use it.
+  Changing a data variable's key also changes it in the `flag_for` of its flag variables.
 
   The dataset's variables are checked as a whole after the change, like in `PUT /datasets/{dataset_id}/variables`.
 
@@ -491,21 +491,21 @@ async def update_variable(
 
   changes = data.model_dump(exclude_unset=True)
   stored = await stored_variables(session, dataset_id)
-  old_name, new_name = variable.name, changes.get("name", variable.name)
-  if new_name != old_name and any(v.name == new_name for v in stored):
-    raise ApiError(409, "already_exists", f"Dataset {dataset_id} already has a variable named {new_name}")
+  old_key, new_key = variable.key, changes.get("key", variable.key)
+  if new_key != old_key and any(v.key == new_key for v in stored):
+    raise ApiError(409, "already_exists", f"Dataset {dataset_id} already has a variable with key {new_key}")
   await check_references(session, data, REFERENCES)
 
   def after_change(v: Variable) -> dict:
-    """The fields of a variable once the change is applied, with a rename carried over to `dimensions` and `flag_for`."""
+    """The fields of a variable once the change is applied, with a new key carried over to `dimensions` and `flag_for`."""
     values = v.model_dump(include=VARIABLE_FIELDS)
     if v.id == variable_id:
       values |= changes
-    if new_name != old_name:
-      if not (v.id == variable_id and "dimensions" in changes):  # dimensions that are sent already use the new name
-        values["dimensions"] = renamed(values["dimensions"], old_name, new_name)
-      if values["flag_for"] == old_name:
-        values["flag_for"] = new_name
+    if new_key != old_key:
+      if not (v.id == variable_id and "dimensions" in changes):  # dimensions that are sent already use the new key
+        values["dimensions"] = renamed(values["dimensions"], old_key, new_key)
+      if values["flag_for"] == old_key:
+        values["flag_for"] = new_key
     return values
 
   # check the dataset's variables as they will be
@@ -571,10 +571,10 @@ async def delete_variable(dataset_id: int, variable_id: int, session: SessionDep
   await ensure_no_active_job(session, dataset_id)
 
   others = [v for v in await stored_variables(session, dataset_id) if v.id != variable_id]
-  if referencing_variables := [v.name for v in others if variable.name in v.dimensions]:
-    raise ApiError(409, "in_use", f"Variable '{variable.name}' is a dimension of: {', '.join(referencing_variables)}")
-  if dependent_variables := [v.name for v in others if v.flag_for == variable.name]:
-    raise ApiError(409, "in_use", f"Variable '{variable.name}' is flagged by: {', '.join(dependent_variables)}")
+  if referencing_variables := [v.key for v in others if variable.key in v.dimensions]:
+    raise ApiError(409, "in_use", f"Variable '{variable.key}' is a dimension of: {', '.join(referencing_variables)}")
+  if dependent_variables := [v.key for v in others if v.flag_for == variable.key]:
+    raise ApiError(409, "in_use", f"Variable '{variable.key}' is flagged by: {', '.join(dependent_variables)}")
 
   await session.delete(variable)
   dataset.version += 1

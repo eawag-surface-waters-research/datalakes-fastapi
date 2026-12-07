@@ -125,7 +125,7 @@ def test_duplicate_time_steps_keep_the_last_file(filesystem):
 
 def test_integer_variables_are_stored_as_float(filesystem):
   path = netcdf(filesystem / "a.nc", [NEW_YEAR_2024, NEW_YEAR_2024 + HOUR], [1.0, 2.0], count=("time", np.array([3, -9999], dtype="int32")))
-  count = TEMPERATURE.model_copy(update={"name": "count", "source_name": "count", "unit": None, "decoding": {"missing_values": [-9999]}})
+  count = TEMPERATURE.model_copy(update={"key": "count", "source_name": "count", "unit": None, "decoding": {"missing_values": [-9999]}})
   no_missing = netcdf(filesystem / "b.nc", [NEW_YEAR_2024 + 2 * HOUR], [3.0], count=("time", np.array([5], dtype="int32")))
 
   repo, _, _ = commit(1, [source(path, [TIME, count]), source(no_missing, [TIME, count])], [TIME, count])
@@ -289,7 +289,7 @@ def test_profile_append_keeps_the_depth_axis(filesystem, small_chunks):
 
 
 def test_profile_variables_on_time_only(filesystem):
-  surface = TEMPERATURE.model_copy(update={"name": "surface", "source_name": "surface"})
+  surface = TEMPERATURE.model_copy(update={"key": "surface", "source_name": "surface"})
   variables = [TIME, DEPTH, PROFILE_TEMPERATURE, surface]
   path = profile_netcdf(filesystem / "a.nc", [NEW_YEAR_2024], [1.0, 5.0], [[1.0, 5.0]], surface=("time", np.array([0.5]), {"units": "degC"}))
 

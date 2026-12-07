@@ -9,7 +9,7 @@ class Variable(VariableBase, table=True):
 
   __tablename__ = "variables"  # type: ignore[assignment]
   __table_args__ = (
-    sa.UniqueConstraint("dataset_id", "name"),
+    sa.UniqueConstraint("dataset_id", "key"),
     sa.UniqueConstraint("dataset_id", "legacy_axis"),
   )
   id: int | None = Field(default=None, primary_key=True)

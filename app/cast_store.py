@@ -69,7 +69,7 @@ def write_casts(session: Session, files: Sequence[SourceFile], variables: Sequen
         to_icechunk(samples, session, append_dim=SAMPLE_DIM, mode="a")
         to_icechunk(casts, session, append_dim=PROFILE_DIM, mode="a")
       else:
-        time_name = time_variable(variables).name
+        time_name = time_variable(variables).key
         to_icechunk(samples, session, mode="w", encoding=_sample_encoding(samples, time_name))
         to_icechunk(casts, session, mode="a", encoding=_cast_encoding(casts))
         is_data_written = True
@@ -146,7 +146,7 @@ def combine_casts(
     }
   )
   samples = xr.concat([cast.samples for cast in ordered], dim=SAMPLE_DIM, data_vars="all") if len(ordered) > 1 else ordered[0].samples
-  time_name = time_variable(variables).name
+  time_name = time_variable(variables).key
   for name in samples.data_vars:
     if name != time_name:
       samples[name] = samples[name].astype("float64")
@@ -163,7 +163,7 @@ def cast_times(session: Session) -> tuple[np.ndarray, np.ndarray]:
 
 def expected_arrays(variables: Sequence[VariableCommon]) -> set[str]:
   """The arrays a profile store has for these variables: one per variable on `obs`, and the casts' own on `profile`."""
-  return {variable.name for variable in variables} | set(CAST_ARRAYS)
+  return {variable.key for variable in variables} | set(CAST_ARRAYS)
 
 
 def _sample_encoding(samples: xr.Dataset, time_name: str) -> dict:

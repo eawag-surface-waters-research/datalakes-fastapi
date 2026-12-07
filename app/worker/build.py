@@ -178,29 +178,27 @@ def write_changes(
   if feature_type == FeatureType.profile:
     return _write_cast_changes(session, sources, variables, affected, build_everything_reason)
 
-  time_name = time_variable(variables).name
+  time_name = time_variable(variables).key
   axis_var = axis_variable(variables, feature_type)
   current_var_names = array_names(session)
   has_data = time_name in current_var_names
 
   store_axis = None
-  if has_data and axis_var is not None and axis_var.name in current_var_names:
-    store_axis = xr.open_zarr(session.store, consolidated=False, chunks=None)[axis_var.name].values
+  if has_data and axis_var is not None and axis_var.key in current_var_names:
+    store_axis = xr.open_zarr(session.store, consolidated=False, chunks=None)[axis_var.key].values
 
   axis = None if axis_var is None else _axis_values(store_axis, checked)
-  expected_var_names = {
-    variable.name for variable in variables if variable.name != time_name and (axis_var is None or variable.name != axis_var.name)
-  }
+  expected_var_names = {variable.key for variable in variables if variable.key != time_name and (axis_var is None or variable.key != axis_var.key)}
 
   if build_everything_reason is None:
     if not has_data:
       build_everything_reason = "the store has no data yet"
     elif not expected_var_names <= current_var_names or current_var_names - expected_var_names - {time_name} - (
-      {axis_var.name} if axis_var else set()
+      {axis_var.key} if axis_var else set()
     ):
       build_everything_reason = "the dataset's variables changed"
     elif axis_var is not None and (store_axis is None or not np.array_equal(store_axis, axis)):
-      new_values = "depths" if axis_noun(feature_type) == "depth" else f"{axis_var.name} values"
+      new_values = "depths" if axis_noun(feature_type) == "depth" else f"{axis_var.key} values"
       build_everything_reason = f"a file has {new_values} the dataset didn't have yet"
 
   if build_everything_reason is not None:

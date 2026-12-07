@@ -1,6 +1,6 @@
 """
 Reads an archived file into the shape its dataset's store keeps:
-- `timeSeries` and `timeSeriesProfile`: the dataset's variables, renamed to their names in the dataset, on a time
+- `timeSeries` and `timeSeriesProfile`: the dataset's variables, renamed to their keys in the dataset, on a time
   dimension named after the dataset's time variable, and a second axis named after its axis variable, if it has one
   (a `timeSeriesProfile`'s depth).
 - `profile`: one cast, with every variable on one sample dimension ("obs") in the file's order.
@@ -49,7 +49,7 @@ class DataError(Exception):
 def read_file(path: Path, variables: Sequence[VariableCommon], feature_type: FeatureType) -> xr.Dataset:
   """
   Reads a file and returns its data as an xarray Dataset.
-  The file's data for the dataset, in memory: its variables renamed to the dataset's, on a time dimension named after the dataset's
+  The file's data for the dataset, in memory: its variables renamed to their keys in the dataset, on a time dimension named after the dataset's
   time variable (and a second axis named after its axis variable, if it has one), with decoded times (time steps
   without a time left out) and missing values as NaN.
   """
@@ -76,13 +76,13 @@ def read_file(path: Path, variables: Sequence[VariableCommon], feature_type: Fea
       axis_dim = axis.dims[0]
 
     # a variable's dimensions in the file, and what they're called in the store
-    names = {time_dim: time_var.name}
+    names = {time_dim: time_var.key}
     allowed = [(time_dim,)]
     if axis_var is not None:
-      names[axis_dim] = axis_var.name
+      names[axis_dim] = axis_var.key
       allowed += [(time_dim, axis_dim), (axis_dim, time_dim)]
 
-    data: dict[str, tuple[tuple, np.ndarray, dict[str, Any]]] = {}  # variable name -> (dims, values, attrs)
+    data: dict[str, tuple[tuple, np.ndarray, dict[str, Any]]] = {}  # variable key -> (dims, values, attrs)
     for variable in variables:
       if variable is time_var or variable is axis_var:
         continue
@@ -95,16 +95,16 @@ def read_file(path: Path, variables: Sequence[VariableCommon], feature_type: Fea
         var = var.transpose(time_dim, axis_dim)  # the store always has time first, then the second axis
       dims = tuple(names[dim] for dim in var.dims)
 
-      data[variable.name] = (dims, _apply_decoding(np.asarray(var.values), variable.decoding), _attrs(variable))
+      data[variable.key] = (dims, _apply_decoding(np.asarray(var.values), variable.decoding), _attrs(variable))
 
     times = _decode_times(time)
-    coords = {time_var.name: ((time_var.name,), times, _attrs(time_var, unit=False))}
+    coords = {time_var.key: ((time_var.key,), times, _attrs(time_var, unit=False))}
     if axis_var is not None:
       axis_values = _apply_decoding(np.asarray(ds.variables[axis_var.source_name].values), axis_var.decoding)
-      coords[axis_var.name] = ((axis_var.name,), axis_values, _attrs(axis_var))
+      coords[axis_var.key] = ((axis_var.key,), axis_values, _attrs(axis_var))
 
     out = xr.Dataset(data, coords=coords)
-    return out.isel({time_var.name: ~np.isnat(times)})  # leave out the time steps that have no time after decoding
+    return out.isel({time_var.key: ~np.isnat(times)})  # leave out the time steps that have no time after decoding
 
 
 def time_variable[V: VariableCommon](variables: Sequence[V]) -> V:
@@ -131,7 +131,7 @@ def axis_variable[V: VariableCommon](variables: Sequence[V], feature_type: Featu
     for variable in variables
     if variable.role == VariableRole.coordinate and len(variable.dimensions) == 1 and variable.dimensions != time_dims
   ]
-  found = f": {', '.join(variable.name for variable in axes)}" if axes else ""
+  found = f": {', '.join(variable.key for variable in axes)}" if axes else ""
 
   if feature_type == FeatureType.time_series:
     if len(axes) > 1:
@@ -170,18 +170,18 @@ def cast_depth_variable(variables: Sequence[VariableBase], depth_parameter_id: i
   """
   time = time_variable(variables)
   if len(time.dimensions) != 1:
-    raise DataError(f"the time variable '{time.name}' has dimensions ({', '.join(time.dimensions)}), a profile needs one: the cast's samples")
+    raise DataError(f"the time variable '{time.key}' has dimensions ({', '.join(time.dimensions)}), a profile needs one: the cast's samples")
 
-  if others := [variable.name for variable in variables if variable.dimensions != time.dimensions]:
+  if others := [variable.key for variable in variables if variable.dimensions != time.dimensions]:
     raise DataError(f"in a profile every variable is on the time variable's dimension ({time.dimensions[0]}), these aren't: {', '.join(others)}")
 
-  if taken := [variable.name for variable in variables if variable.name in CAST_ARRAYS]:
+  if taken := [variable.key for variable in variables if variable.key in CAST_ARRAYS]:
     raise DataError(f"in a profile the names {', '.join(CAST_ARRAYS)} are kept for the casts' own values, rename: {', '.join(taken)}")
 
   coordinates = [variable for variable in variables if variable.role == VariableRole.coordinate]
   depths = [variable for variable in coordinates if depth_parameter_id is not None and variable.parameter_id == depth_parameter_id]
   if len(depths) != 1:
-    found = f": {', '.join(variable.name for variable in depths)}" if depths else ""
+    found = f": {', '.join(variable.key for variable in depths)}" if depths else ""
     raise DataError(f"a profile needs exactly one coordinate variable with the parameter depth, the dataset has {len(depths)}{found}")
 
   return depths[0]
@@ -189,7 +189,7 @@ def cast_depth_variable(variables: Sequence[VariableBase], depth_parameter_id: i
 
 def read_cast(path: Path, variables: Sequence[VariableCommon]) -> Cast:
   """
-  Reads a file of a `profile` dataset as one cast: every variable on "obs", renamed to its name in the dataset.
+  Reads a file of a `profile` dataset as one cast: every variable on "obs", renamed to its key in the dataset.
   The cast's time is its earliest sample time.
   """
   time_var = time_variable(variables)
@@ -200,7 +200,7 @@ def read_cast(path: Path, variables: Sequence[VariableCommon]) -> Cast:
       raise DataError(f"{path.name}: time variable '{time_var.source_name}' has dimensions ({_dims(time)}), a profile needs one")
     sample_dim = time.dims[0]
 
-    data: dict[str, tuple[str, np.ndarray, dict[str, str]]] = {}  # variable name -> (dimension, values, attrs)
+    data: dict[str, tuple[str, np.ndarray, dict[str, str]]] = {}  # variable key -> (dimension, values, attrs)
     for variable in variables:
       if variable is time_var:
         continue
@@ -208,7 +208,7 @@ def read_cast(path: Path, variables: Sequence[VariableCommon]) -> Cast:
       if var.dims != (sample_dim,):
         raise DataError(f"{path.name}: variable '{variable.source_name}' has dimensions ({_dims(var)}), a profile needs ({sample_dim})")
       # the store always has one sample dimension "obs"
-      data[variable.name] = (SAMPLE_DIM, _apply_decoding(np.asarray(var.values), variable.decoding), _attrs(variable))
+      data[variable.key] = (SAMPLE_DIM, _apply_decoding(np.asarray(var.values), variable.decoding), _attrs(variable))
 
     times = _decode_times(time)
     if np.isnat(times).all():
@@ -219,7 +219,7 @@ def read_cast(path: Path, variables: Sequence[VariableCommon]) -> Cast:
     time=times[~np.isnat(times)].min(),
     latitude=location.latitude if location else None,
     longitude=location.longitude if location else None,
-    samples=xr.Dataset({time_var.name: (SAMPLE_DIM, times, _attrs(time_var, unit=False)), **data}),
+    samples=xr.Dataset({time_var.key: (SAMPLE_DIM, times, _attrs(time_var, unit=False)), **data}),
   )
 
 

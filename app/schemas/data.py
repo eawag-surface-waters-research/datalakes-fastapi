@@ -59,7 +59,7 @@ class DataBlock(SQLModel):
 
 class DataResponse(SQLModel):
   """
-  A dataset's values, described by themselves. Coordinates and variables are keyed by name.
+  A dataset's values, described by themselves. Coordinates and variables are keyed by their key.
   A `timeSeries` has `coordinates` and `variables`, with an axis besides time among the coordinates if it has one (e.g. `wavelength`).
   A `timeSeriesProfile` has them too, with every depth of the periods in the time range, or with `blocks=true`, `blocks` instead,
   one per period of constant depths.

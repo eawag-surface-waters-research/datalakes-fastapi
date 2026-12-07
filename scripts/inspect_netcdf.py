@@ -54,10 +54,10 @@ def print_report(result: InspectResult, size: int, seconds: float) -> None:
   ]
   for v in result.variables:
     best = v.parameter_candidates[0] if v.parameter_candidates else None  # the report shows only the best candidate
-    parameter = f"{best.parameter.name} ({best.parameter.id}, score {best.score:g})" if best else ""
+    parameter = f"{best.parameter.displayname} ({best.parameter.id}, score {best.score:g})" if best else ""
     sample = f"{_short(v.sample.min)}..{_short(v.sample.max)} ({v.sample.missing}/{v.sample.count})"
     decoding = json.dumps(v.decoding) if v.decoding else ""
-    row = [v.source_name, v.name, v.role, ",".join(v.dimensions), v.unit or "", parameter, v.flag_for or "", decoding, sample, v.description or ""]
+    row = [v.source_name, v.key, v.role, ",".join(v.dimensions), v.unit or "", parameter, v.flag_for or "", decoding, sample, v.description or ""]
     rows.append(row)
   widths = [max(len(str(row[i])) for row in rows) for i in range(len(rows[0]))]
   for row in rows:

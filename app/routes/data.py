@@ -125,7 +125,7 @@ TIME_SERIES_CSV_EXAMPLE = """time,air_temperature,wind_speed
 Variables = Annotated[
   str | None,
   Query(
-    description="Variables to return, by name, separated by commas. Leave it out for all variables. Coordinates such as time are always returned.",
+    description="Variables to return, by key, separated by commas. Leave it out for all variables. Coordinates such as time are always returned.",
     examples=["air_temperature,wind_speed"],
   ),
 ]
@@ -281,7 +281,7 @@ async def get_data(
   NaN for missing values.
 
   **CSV format** (`format=csv`, media type `text/csv`): one row per time (or per sample of a cast), with a column for each coordinate
-  and each variable, named after it. Units aren't in the CSV: they're in the JSON. Times are as in the JSON, and a missing value is
+  and each variable, headed by its key. Units aren't in the CSV: they're in the JSON. Times are as in the JSON, and a missing value is
   an empty field. Only for `timeSeries` (without an axis besides time) and `profile` datasets.
 
   - **Drafts:** their data can be read like any other.
@@ -335,7 +335,7 @@ async def get_data(
     raise ApiError(
       400,
       "format_not_supported",
-      f"Dataset {dataset_id} has the axis '{axis.name}' besides time. CSV is only for timeSeries without one, and for profile datasets.",
+      f"Dataset {dataset_id} has the axis '{axis.key}' besides time. CSV is only for timeSeries without one, and for profile datasets.",
     )
   axis_range = (depth_min, depth_max) if depth is not None else (axis_min, axis_max)
   coordinates = [variable for variable in (time_variable, axis) if variable is not None]
@@ -353,7 +353,7 @@ async def get_data(
     "version": dataset.version,
     "feature_type": dataset.feature_type,
     "query": {
-      "variables": [variable.name for variable in selected],
+      "variables": [variable.key for variable in selected],
       "start": iso_time(answered_start),
       "end": iso_time(answered_end),
       "depth_min": depth_min,
@@ -366,12 +366,12 @@ async def get_data(
   }
 
   section: dict[str, Any] = {
-    "coordinates": {time_variable.name: {"unit": "UTC", "dimensions": [time_variable.name], "values": None}},
+    "coordinates": {time_variable.key: {"unit": "UTC", "dimensions": [time_variable.key], "values": None}},
     "variables": {
-      variable.name: {
+      variable.key: {
         "parameter": parameter,
         "unit": variable.unit,
-        "dimensions": [time_variable.name, axis.name] if axis is not None and has_axis(variable, axis) else [time_variable.name],
+        "dimensions": [time_variable.key, axis.key] if axis is not None and has_axis(variable, axis) else [time_variable.key],
         "flag_for": variable.flag_for,
         "values": None,
       }
@@ -379,7 +379,7 @@ async def get_data(
     },
   }
   if axis is not None:
-    section["coordinates"][axis.name] = {"unit": axis.unit, "dimensions": [axis.name], "values": None}
+    section["coordinates"][axis.key] = {"unit": axis.unit, "dimensions": [axis.key], "values": None}
   # a timeSeriesProfile's depths can change over time, so its data is cut to the depths of its periods, in blocks or on one axis.
   # The values of another axis are on one axis
   periods = None if depth is None else await load_depth_periods(session, dataset_id, start_time, end_time)
@@ -389,9 +389,9 @@ async def get_data(
   to_read = [*selected, *(flag for flag_list in flags.values() for flag in flag_list)]
 
   # reading and writing the data both take long for large responses, so both run in the read pool
-  names = {variable.name: has_axis(variable, axis) for variable in to_read}
-  flag_names = {name: [flag.name for flag in flag_list] for name, flag_list in flags.items()}
-  read = (dataset_id, dataset.snapshot_id, time_variable.name, names, start_time, end_time, axis, *axis_range)
+  names = {variable.key: has_axis(variable, axis) for variable in to_read}
+  flag_names = {name: [flag.key for flag in flag_list] for name, flag_list in flags.items()}
+  read = (dataset_id, dataset.snapshot_id, time_variable.key, names, start_time, end_time, axis, *axis_range)
   content = await in_read_pool(read_body, format, body, section, periods, blocks, flag_names, *read)
   return Response(content=content, media_type=MEDIA_TYPES[format], headers={"ETag": etag})
 
@@ -441,7 +441,7 @@ async def cast_data(
     return Response(status_code=304, headers={"ETag": etag})
 
   flags = flag_variables(selected, dataset_variables) if mask else {}
-  names = [variable.name for variable in [*coordinates, *selected]] + [flag.name for flag_list in flags.values() for flag in flag_list]
+  names = [variable.key for variable in [*coordinates, *selected]] + [flag.key for flag_list in flags.values() for flag in flag_list]
 
   cast = await in_read_pool(read_cast_data, snapshot_store(dataset_id, dataset.snapshot_id), list(dict.fromkeys(names)), single or None)
   if cast is None:
@@ -457,7 +457,7 @@ async def cast_data(
     "version": dataset.version,
     "feature_type": dataset.feature_type,
     "query": {
-      "variables": [variable.name for variable in selected],
+      "variables": [variable.key for variable in selected],
       "nearest": iso_time(selection.nearest) if selection.nearest else None,
       "before": iso_time(selection.before) if selection.before else None,
       "after": iso_time(selection.after) if selection.after else None,
@@ -477,17 +477,17 @@ async def cast_data(
       "levels": cast.size,
     },
     "coordinates": {
-      variable.name: {"unit": "UTC" if variable.role == VariableRole.time else variable.unit, "dimensions": [SAMPLE_DIM], "values": None}
+      variable.key: {"unit": "UTC" if variable.role == VariableRole.time else variable.unit, "dimensions": [SAMPLE_DIM], "values": None}
       for variable in coordinates
     },
     "variables": {
-      variable.name: {"parameter": parameter, "unit": variable.unit, "dimensions": [SAMPLE_DIM], "flag_for": variable.flag_for, "values": None}
+      variable.key: {"parameter": parameter, "unit": variable.unit, "dimensions": [SAMPLE_DIM], "flag_for": variable.flag_for, "values": None}
       for variable, parameter in zip(selected, parameters[len(coordinates) :], strict=True)
     },
   }
 
-  time_name = next(variable.name for variable in coordinates if variable.role == VariableRole.time)
-  content = await in_read_pool(cast_body, format, body, cast, flags, depth.name, depth_min, depth_max, time_name)
+  time_name = next(variable.key for variable in coordinates if variable.role == VariableRole.time)
+  content = await in_read_pool(cast_body, format, body, cast, flags, depth.key, depth_min, depth_max, time_name)
   return Response(content=content, media_type=MEDIA_TYPES[format], headers={"ETag": etag})
 
 
@@ -504,7 +504,7 @@ def cast_body(
   """Puts the cast's values into the body in the right format."""
   select_samples(cast, depth_name, depth_min, depth_max)
   if flags:
-    mask_flagged(cast.values, {name: [flag.name for flag in flag_list] for name, flag_list in flags.items()})
+    mask_flagged(cast.values, {name: [flag.key for flag in flag_list] for name, flag_list in flags.items()})
   for section in ("coordinates", "variables"):
     for name, entry in body[section].items():
       entry["values"] = cast.values[name]
@@ -546,15 +546,15 @@ async def cast_depths(session: SessionDep, dataset_id: int, times: list[datetime
 
 def has_axis(variable: Variable, axis: Variable | None) -> bool:
   """Whether the variable is on the dataset's second axis (e.g. depth), as well as time."""
-  return axis is not None and axis.name in variable.dimensions
+  return axis is not None and axis.key in variable.dimensions
 
 
 def flag_variables(selected: list[Variable], dataset_variables: list[Variable]) -> dict[str, list[Variable]]:
   """The flag variables of each selected data variable that has any."""
-  data_names = {variable.name for variable in selected if variable.role == VariableRole.data}
+  data_keys = {variable.key for variable in selected if variable.role == VariableRole.data}
   flags: dict[str, list[Variable]] = {}
   for variable in dataset_variables:
-    if variable.role == VariableRole.flag and variable.flag_for in data_names:
+    if variable.role == VariableRole.flag and variable.flag_for in data_keys:
       flags.setdefault(variable.flag_for, []).append(variable)
   return flags
 
@@ -586,20 +586,20 @@ def select_variables(dataset_id: int, available: list[Variable], requested: str 
   if requested is None:
     return available
 
-  names = list(dict.fromkeys(name.strip() for name in requested.split(",") if name.strip()))
-  if not names:
-    raise ApiError(422, "validation_error", "variables: Give the names of the variables, separated by commas, or leave it out for all variables")
+  keys = list(dict.fromkeys(key.strip() for key in requested.split(",") if key.strip()))
+  if not keys:
+    raise ApiError(422, "validation_error", "variables: Give the keys of the variables, separated by commas, or leave it out for all variables")
 
-  by_name = {variable.name: variable for variable in available}
-  unknown = [name for name in names if name not in by_name]
+  by_key = {variable.key: variable for variable in available}
+  unknown = [key for key in keys if key not in by_key]
   if unknown:
-    quoted = ", ".join(f"'{name}'" for name in unknown)
+    quoted = ", ".join(f"'{key}'" for key in unknown)
     raise ApiError(
       400,
       "unknown_variable",
-      f"Dataset {dataset_id} has no variable{'s' if len(unknown) > 1 else ''} {quoted}. Variables: {', '.join(by_name) or 'none'}",
+      f"Dataset {dataset_id} has no variable{'s' if len(unknown) > 1 else ''} {quoted}. Variables: {', '.join(by_key) or 'none'}",
     )
-  return [by_name[name] for name in names]
+  return [by_key[key] for key in keys]
 
 
 def etag_matches(if_none_match: str | None, etag: str) -> bool:
@@ -661,7 +661,7 @@ def read_body(
   `blocks` is set, else it's one part on the union of the periods' depths.
   With `flags` (data variable -> its flag variables), the flagged values are masked first.
   """
-  axis_name = axis.name if axis else None
+  axis_name = axis.key if axis else None
   data = read_data(snapshot_store(dataset_id, snapshot_id), time_name, names, start, end, axis_name, axis_min, axis_max)
   if flags:
     mask_flagged(data.values, flags)

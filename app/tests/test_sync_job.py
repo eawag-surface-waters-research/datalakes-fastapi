@@ -54,8 +54,8 @@ def netcdf(tmp_path: Path, start: int = START, temp_units: str = "degC", temp_na
 
 async def add_variables(engine: AsyncEngine, dataset_id: int) -> None:
   async with AsyncSession(engine) as session:
-    session.add(Variable(dataset_id=dataset_id, name="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
-    session.add(Variable(dataset_id=dataset_id, name="temperature", source_name="temp", role=VariableRole.data, dimensions=["time"], unit="degC"))
+    session.add(Variable(dataset_id=dataset_id, key="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
+    session.add(Variable(dataset_id=dataset_id, key="temperature", source_name="temp", role=VariableRole.data, dimensions=["time"], unit="degC"))
     await session.commit()
 
 
@@ -150,7 +150,7 @@ async def test_sync_warns_about_unused_variables(worker_engine, make_worker, buc
   bucket.put("a.nc", netcdf(tmp_path, temp_name="extra"))
   dataset_id = await add_dataset(worker_engine, bucket)
   async with AsyncSession(worker_engine) as session:
-    session.add(Variable(dataset_id=dataset_id, name="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
+    session.add(Variable(dataset_id=dataset_id, key="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
     await session.commit()
 
   job = await sync(worker_engine, make_worker, dataset_id)
@@ -205,7 +205,7 @@ async def test_new_dataset_checks_every_file_again(worker_engine, make_worker, b
 
   # fixing the variable: the unchanged file is checked again, as the dataset hasn't been built yet, and its error goes away
   async with AsyncSession(worker_engine) as session:
-    variable = (await session.exec(select(Variable).where(Variable.dataset_id == dataset_id, Variable.name == "temperature"))).one()
+    variable = (await session.exec(select(Variable).where(Variable.dataset_id == dataset_id, Variable.key == "temperature"))).one()
     variable.unit = "K"
     session.add(variable)
     await session.commit()
@@ -471,8 +471,8 @@ async def test_data_that_cant_be_written_fails_and_switches_nothing(worker_engin
   bucket.put("a.nc", (tmp_path / "a.nc").read_bytes())
   dataset_id = await add_dataset(worker_engine, bucket)
   async with AsyncSession(worker_engine) as session:
-    session.add(Variable(dataset_id=dataset_id, name="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
-    session.add(Variable(dataset_id=dataset_id, name="temperature", source_name="temp", role=VariableRole.data, dimensions=["depth"], unit="degC"))
+    session.add(Variable(dataset_id=dataset_id, key="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
+    session.add(Variable(dataset_id=dataset_id, key="temperature", source_name="temp", role=VariableRole.data, dimensions=["depth"], unit="degC"))
     await session.commit()
 
   job = await sync(worker_engine, make_worker, dataset_id)
@@ -518,10 +518,10 @@ async def test_sync_writes_a_time_series_profile(worker_engine, make_worker, buc
   bucket.put("chain.nc", (tmp_path / "chain.nc").read_bytes())
   dataset_id = await add_dataset(worker_engine, bucket, feature_type=FeatureType.time_series_profile)
   async with AsyncSession(worker_engine) as session:
-    session.add(Variable(dataset_id=dataset_id, name="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
-    session.add(Variable(dataset_id=dataset_id, name="depth", source_name="depth", role=VariableRole.coordinate, dimensions=["depth"], unit="m"))
+    session.add(Variable(dataset_id=dataset_id, key="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
+    session.add(Variable(dataset_id=dataset_id, key="depth", source_name="depth", role=VariableRole.coordinate, dimensions=["depth"], unit="m"))
     session.add(
-      Variable(dataset_id=dataset_id, name="temperature", source_name="temp", role=VariableRole.data, dimensions=["time", "depth"], unit="degC")
+      Variable(dataset_id=dataset_id, key="temperature", source_name="temp", role=VariableRole.data, dimensions=["time", "depth"], unit="degC")
     )
     await session.commit()
 
@@ -583,11 +583,11 @@ async def add_casts(engine: AsyncEngine, bucket, depth_parameter: bool = True) -
       depth = Parameter(key="depth", displayname="Depth", cf_name="depth")
       session.add(depth)
       await session.flush()
-    session.add(Variable(dataset_id=dataset_id, name="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
+    session.add(Variable(dataset_id=dataset_id, key="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
     session.add(
       Variable(
         dataset_id=dataset_id,
-        name="depth",
+        key="depth",
         source_name="depth",
         role=VariableRole.coordinate,
         dimensions=["time"],
@@ -595,8 +595,8 @@ async def add_casts(engine: AsyncEngine, bucket, depth_parameter: bool = True) -
         parameter_id=depth.id if depth_parameter else None,
       )
     )
-    session.add(Variable(dataset_id=dataset_id, name="pressure", source_name="Press", role=VariableRole.coordinate, dimensions=["time"], unit="dbar"))
-    session.add(Variable(dataset_id=dataset_id, name="temperature", source_name="Temp", role=VariableRole.data, dimensions=["time"], unit="degC"))
+    session.add(Variable(dataset_id=dataset_id, key="pressure", source_name="Press", role=VariableRole.coordinate, dimensions=["time"], unit="dbar"))
+    session.add(Variable(dataset_id=dataset_id, key="temperature", source_name="Temp", role=VariableRole.data, dimensions=["time"], unit="degC"))
     await session.commit()
   return dataset_id
 
@@ -719,10 +719,10 @@ def chain_netcdf(tmp_path: Path, start: int, depths: list[float], steps: int = 2
 async def add_chain(engine: AsyncEngine, bucket) -> int:
   dataset_id = await add_dataset(engine, bucket, feature_type=FeatureType.time_series_profile)
   async with AsyncSession(engine) as session:
-    session.add(Variable(dataset_id=dataset_id, name="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
-    session.add(Variable(dataset_id=dataset_id, name="depth", source_name="depth", role=VariableRole.coordinate, dimensions=["depth"], unit="m"))
+    session.add(Variable(dataset_id=dataset_id, key="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
+    session.add(Variable(dataset_id=dataset_id, key="depth", source_name="depth", role=VariableRole.coordinate, dimensions=["depth"], unit="m"))
     session.add(
-      Variable(dataset_id=dataset_id, name="temperature", source_name="temp", role=VariableRole.data, dimensions=["time", "depth"], unit="degC")
+      Variable(dataset_id=dataset_id, key="temperature", source_name="temp", role=VariableRole.data, dimensions=["time", "depth"], unit="degC")
     )
     await session.commit()
   return dataset_id
@@ -857,14 +857,12 @@ def spectral_netcdf(tmp_path: Path, start: int, wavelengths: list[float], steps:
 async def add_spectra(engine: AsyncEngine, bucket) -> int:
   dataset_id = await add_dataset(engine, bucket)  # a timeSeries
   async with AsyncSession(engine) as session:
-    session.add(Variable(dataset_id=dataset_id, name="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
+    session.add(Variable(dataset_id=dataset_id, key="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
     session.add(
-      Variable(dataset_id=dataset_id, name="wavelength", source_name="wavelength", role=VariableRole.coordinate, dimensions=["wavelength"], unit="nm")
+      Variable(dataset_id=dataset_id, key="wavelength", source_name="wavelength", role=VariableRole.coordinate, dimensions=["wavelength"], unit="nm")
     )
-    session.add(
-      Variable(dataset_id=dataset_id, name="rsr", source_name="rsr", role=VariableRole.data, dimensions=["wavelength", "time"], unit="1/sr")
-    )
-    session.add(Variable(dataset_id=dataset_id, name="ed", source_name="ed", role=VariableRole.data, dimensions=["time"]))
+    session.add(Variable(dataset_id=dataset_id, key="rsr", source_name="rsr", role=VariableRole.data, dimensions=["wavelength", "time"], unit="1/sr"))
+    session.add(Variable(dataset_id=dataset_id, key="ed", source_name="ed", role=VariableRole.data, dimensions=["time"]))
     await session.commit()
   return dataset_id
 

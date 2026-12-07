@@ -70,7 +70,7 @@ def write(
 
   Returns the number of time steps written and the extents of the store afterwards.
   """
-  time_name = time_variable(variables).name
+  time_name = time_variable(variables).key
   is_full_data_range = start is None or time_name not in array_names(session)
   if is_full_data_range:
     zarr.open_group(session.store, mode="w")  # an empty root group, so a dataset whose files are all gone has no data
@@ -124,7 +124,7 @@ def rewrite_region(
   Returns `None`, if the files' time steps in that range differ from the store's.
   The store is not cut, so the chunks before `start` and after `end` stay as they are.
   """
-  time_name = time_variable(variables).name
+  time_name = time_variable(variables).key
   if time_name not in array_names(session):
     return None
   store = xr.open_zarr(session.store, consolidated=False, chunks=None)
@@ -144,7 +144,7 @@ def rewrite_region(
 
   if combined_dataset is not None:
     axis_var = axis_variable(variables, feature_type)
-    region = combined_dataset.drop_vars([axis_var.name] if axis_var is not None else [])  # the second axis is not written
+    region = combined_dataset.drop_vars([axis_var.key] if axis_var is not None else [])  # the second axis is not written
     to_icechunk(region, session, region={time_name: slice(first, last)}, mode="r+")
 
   return _extents(session, len(new_times), warnings, variables, feature_type)
@@ -163,7 +163,7 @@ def combine(
   A time step that's in several files (or several times in one) keeps the values of the file that sorts last by path.
   `None` if no file has data in the range.
   """
-  time_name = time_variable(variables).name
+  time_name = time_variable(variables).key
   axis_var = axis_variable(variables, feature_type)
 
   parts: list[xr.Dataset] = []
@@ -174,7 +174,7 @@ def combine(
     if not ds.sizes[time_name]:
       continue
     if axis_var is not None:
-      ds = _on_axis(ds, path, axis_var.name, axis, axis_noun(feature_type))
+      ds = _on_axis(ds, path, axis_var.key, axis, axis_noun(feature_type))
     parts.append(ds)
 
   if not parts:
@@ -252,7 +252,7 @@ def _truncate(session: Session, time_name: str, lower: np.datetime64) -> None:
 def _extents(session: Session, rows: int, warnings: list[str], variables: Sequence[VariableCommon], feature_type: FeatureType) -> Written:
   """The extents of the store after a write and the number of time steps written."""
   written = Written(rows=rows, warnings=warnings)
-  time_name = time_variable(variables).name
+  time_name = time_variable(variables).key
   if time_name not in array_names(session):
     return written
 
@@ -263,7 +263,7 @@ def _extents(session: Session, rows: int, warnings: list[str], variables: Sequen
 
   depth_var = depth_variable(variables, feature_type)
   if depth_var is not None and len(times):
-    depths = store[depth_var.name].values
+    depths = store[depth_var.key].values
     if np.isfinite(depths).any():
       written.depth_min, written.depth_max = float(np.nanmin(depths)), float(np.nanmax(depths))
   return written

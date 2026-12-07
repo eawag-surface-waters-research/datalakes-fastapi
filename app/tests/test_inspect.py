@@ -85,7 +85,7 @@ async def test_inspect_file(client, session, filesystem):
   assert body["location"] == {"latitude": 46.5, "longitude": 6.66}
   assert body["global_attributes"] == {"title": "Thermistor chain", "latitude": 46.5, "longitude": 6.66}
   assert not any("parameter_id" in v for v in body["variables"])  # only candidates are suggested
-  assert [(v["name"], v["role"], v["parameter_candidates"][0]["parameter"]["id"]) for v in body["variables"]] == [
+  assert [(v["key"], v["role"], v["parameter_candidates"][0]["parameter"]["id"]) for v in body["variables"]] == [
     ("time", "time", 1),
     ("depth", "coordinate", 2),
     ("temp", "data", 5),
@@ -111,15 +111,15 @@ async def test_inspect_learns_from_published_datasets(client, session, filesyste
   await session.commit()
   for _ in range(5):
     other = await add_dataset(session, with_source=False, status=DatasetStatus.published)
-    session.add(Variable(dataset_id=other.id, name="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
-    session.add(Variable(dataset_id=other.id, name="temp", source_name="temp", role=VariableRole.data, dimensions=["time"], parameter_id=68))
+    session.add(Variable(dataset_id=other.id, key="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
+    session.add(Variable(dataset_id=other.id, key="temp", source_name="temp", role=VariableRole.data, dimensions=["time"], parameter_id=68))
     await session.commit()
   dataset = await add_dataset(session)
   await add_file(session, filesystem, dataset.id, FILE)
 
   response = await client.post(f"/datasets/{dataset.id}/inspect", json={"file": FILE})
   assert response.status_code == 200
-  temp = {v["name"]: v for v in response.json()["variables"]}["temp"]
+  temp = {v["key"]: v for v in response.json()["variables"]}["temp"]
   assert [c["parameter"]["id"] for c in temp["parameter_candidates"]][:2] == [68, 5]
 
 

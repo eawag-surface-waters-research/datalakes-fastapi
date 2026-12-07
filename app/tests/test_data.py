@@ -59,9 +59,9 @@ async def add_dataset(session, **values) -> Dataset:
 
 
 async def add_variable(
-  session, dataset: Dataset, name: str, source_name: str, role: VariableRole, dimensions: list[str] | None = None, **values
+  session, dataset: Dataset, key: str, source_name: str, role: VariableRole, dimensions: list[str] | None = None, **values
 ) -> Variable:
-  variable = Variable(dataset_id=dataset.id, name=name, source_name=source_name, role=role, dimensions=dimensions or ["time"], **values)
+  variable = Variable(dataset_id=dataset.id, key=key, source_name=source_name, role=role, dimensions=dimensions or ["time"], **values)
   session.add(variable)
   await session.commit()
   await session.refresh(variable)

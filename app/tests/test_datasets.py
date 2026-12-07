@@ -308,8 +308,8 @@ async def catalogue(session):
   await session.flush()
   session.add_all(
     [
-      Variable(dataset_id=geneva.id, name="temperature", source_name="t", role=VariableRole.data, dimensions=["time", "depth"], parameter_id=5),
-      Variable(dataset_id=zurich.id, name="oxygen", source_name="o2", role=VariableRole.data, dimensions=["time"], parameter_id=6),
+      Variable(dataset_id=geneva.id, key="temperature", source_name="t", role=VariableRole.data, dimensions=["time", "depth"], parameter_id=5),
+      Variable(dataset_id=zurich.id, key="oxygen", source_name="o2", role=VariableRole.data, dimensions=["time"], parameter_id=6),
       CollectionDataset(collection_id=collection.id, dataset_id=geneva.id),
     ]
   )

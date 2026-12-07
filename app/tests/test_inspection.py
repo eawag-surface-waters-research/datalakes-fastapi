@@ -70,7 +70,7 @@ def test_time_series(tmp_path):
 def test_suggested_variable(tmp_path):
   temp = by_source(inspect_file(write(tmp_path, time_series())))["Water Temp"]
   assert temp.model_dump() == {
-    "name": "water_temp",
+    "key": "water_temp",
     "source_name": "Water Temp",
     "role": VariableRole.data,
     "dimensions": ["time"],
@@ -386,7 +386,7 @@ def test_non_numeric_variable(tmp_path):
 
 def test_suggested_names_are_valid_and_unique(tmp_path):
   ds = xr.Dataset({"O2-sat": ("x", [1.0]), "o2_sat": ("x", [1.0]), "2nd": ("x", [1.0]), "Temp (°C)": ("x", [1.0])})
-  names = {v.source_name: v.name for v in inspect_file(write(tmp_path, ds)).variables}
+  names = {v.source_name: v.key for v in inspect_file(write(tmp_path, ds)).variables}
   assert names == {"O2-sat": "o2_sat", "o2_sat": "o2_sat_2", "2nd": "v_2nd", "Temp (°C)": "temp_c"}
 
 

@@ -479,7 +479,7 @@ paths:
       description: |
         Lists the variables of a dataset: coordinates (time, depth…) first, then data and flag variables.
 
-        Variables migrated from the old system have a `legacy_axis`, and others can be given one. Use it to translate the `axis:[...]` part of an old link (e.g. `axis:[x,y,z]`) into variable names.
+        Variables migrated from the old system have a `legacy_axis`, and others can be given one. Use it to translate the `axis:[...]` part of an old link (e.g. `axis:[x,y,z]`) into variable keys.
 
         - **Drafts:** their variables are returned like any other.
         - **Link datasets** have no variables, so the list is empty.
@@ -498,7 +498,7 @@ paths:
                   value:
                     - id: 901
                       dataset_id: 123
-                      name: time
+                      key: time
                       source_name: time
                       role: time
                       dimensions: [time]
@@ -511,7 +511,7 @@ paths:
                       decoding: null
                     - id: 902
                       dataset_id: 123
-                      name: depth
+                      key: depth
                       source_name: depth
                       role: coordinate
                       dimensions: [depth]
@@ -524,7 +524,7 @@ paths:
                       decoding: null
                     - id: 903
                       dataset_id: 123
-                      name: temperature
+                      key: temperature
                       source_name: temp
                       role: data
                       dimensions: [time, depth]
@@ -538,7 +538,7 @@ paths:
                         missing_values: [-9999]
                     - id: 904
                       dataset_id: 123
-                      name: temperature_qual
+                      key: temperature_qual
                       source_name: temp_qual
                       role: flag
                       dimensions: [time, depth]
@@ -559,12 +559,12 @@ paths:
         Sets all of the dataset's variables at once, e.g. from the suggestions of inspect (`POST /datasets/{dataset_id}/inspect`) after review.
 
         The list is checked as a whole:
-        - each `name` is used once, and so is each `legacy_axis`,
+        - each `key` is used once, and so is each `legacy_axis`,
         - each of the `dimensions` names a `time` or `coordinate` variable of the list (a coordinate can name itself),
         - a `flag` variable names a `data` variable of the list in `flag_for`, and has the same `dimensions` as it,
         - `parameter_id` exists in the `parameters` vocabulary.
 
-        Variables are matched to the stored ones by `name`. A stored variable with the same name is updated and keeps its `id`, a new name adds a variable, and a stored variable whose name isn't in the list is removed. An empty list removes all variables.
+        Variables are matched to the stored ones by `key`. A stored variable with the same key is updated and keeps its `id`, a new key adds a variable, and a stored variable whose key isn't in the list is removed. An empty list removes all variables.
 
         `legacy_axis` is the variable's axis in the old system (e.g. `z1`), so that old links keep working. It can only be set when a variable is added. A stored variable keeps its `legacy_axis`: leave it out or send the same value.
 
@@ -586,18 +586,18 @@ paths:
               thermistor_chain:
                 summary: The variables of a thermistor chain
                 value:
-                  - name: time
+                  - key: time
                     source_name: time
                     role: time
                     dimensions: [time]
                     parameter_id: 1
-                  - name: depth
+                  - key: depth
                     source_name: depth
                     role: coordinate
                     dimensions: [depth]
                     unit: m
                     parameter_id: 2
-                  - name: temperature
+                  - key: temperature
                     source_name: temp
                     role: data
                     dimensions: [time, depth]
@@ -606,7 +606,7 @@ paths:
                     description: Water temperature from the calibrated loggers
                     decoding:
                       missing_values: [-9999]
-                  - name: temperature_qual
+                  - key: temperature_qual
                     source_name: temp_qual
                     role: flag
                     dimensions: [time, depth]
@@ -624,7 +624,7 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
         "422":
-          description: The variables are invalid, e.g. a name is used twice or a dimension doesn't name a coordinate, or the dataset is a link dataset.
+          description: The variables are invalid, e.g. a key is used twice or a dimension doesn't name a coordinate, or the dataset is a link dataset.
           content:
             application/json:
               schema:
@@ -635,10 +635,10 @@ paths:
                   value:
                     detail: "temperature: dimension 'depth' is not a time or coordinate variable of dataset 123"
                     code: validation_error
-                duplicate_name:
-                  summary: Two variables have the same name
+                duplicate_key:
+                  summary: Two variables have the same key
                   value:
-                    detail: Variable name 'temperature' is used more than once
+                    detail: Variable key 'temperature' is used more than once
                     code: validation_error
                 duplicate_legacy_axis:
                   summary: Two variables have the same legacy_axis
@@ -669,8 +669,8 @@ paths:
 
         A variable is described by what it is:
         - `role`: `time` or `coordinate` for the axes the data runs along, `data` for measured values, `flag` for quality flags.
-        - `dimensions`: the names of the `time` and `coordinate` variables it runs along, in the order of the data. They must exist already, except that a coordinate can name itself: `depth` has `["depth"]`. So add the time and coordinates first.
-        - `flag_for`: for a `flag` variable, the name of an existing `data` variable it flags. The flag has the same `dimensions` as that variable. Other roles have no `flag_for`.
+        - `dimensions`: the keys of the `time` and `coordinate` variables it runs along, in the order of the data. They must exist already, except that a coordinate can name itself: `depth` has `["depth"]`. So add the time and coordinates first.
+        - `flag_for`: for a `flag` variable, the key of an existing `data` variable it flags. The flag has the same `dimensions` as that variable. Other roles have no `flag_for`.
 
         `legacy_axis` is the variable's axis in the old system (e.g. `z1`), so that old links keep working. It's optional and unique within the dataset, and can't be changed once the variable exists.
 
@@ -690,7 +690,7 @@ paths:
               data:
                 summary: A data variable on time and depth
                 value:
-                  name: temperature
+                  key: temperature
                   source_name: temp
                   role: data
                   dimensions: [time, depth]
@@ -702,7 +702,7 @@ paths:
               detail:
                 summary: One of several air temperatures, told apart by its detail
                 value:
-                  name: air_temperature_2m
+                  key: air_temperature_2m
                   source_name: AirTC_2m
                   role: data
                   dimensions: [time]
@@ -712,7 +712,7 @@ paths:
               time:
                 summary: A time coordinate, decoded from the CF units in the file
                 value:
-                  name: time
+                  key: time
                   source_name: time
                   role: time
                   dimensions: [time]
@@ -730,16 +730,16 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: The dataset already has a variable with this name or `legacy_axis`, or a fetch, sync or rebuild of it is queued or running.
+          description: The dataset already has a variable with this key or `legacy_axis`, or a fetch, sync or rebuild of it is queued or running.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
               examples:
                 already_exists:
-                  summary: The name is taken
+                  summary: The key is taken
                   value:
-                    detail: Dataset 123 already has a variable named temperature
+                    detail: Dataset 123 already has a variable with key temperature
                     code: already_exists
                 legacy_axis_taken:
                   summary: The legacy_axis is taken
@@ -783,13 +783,13 @@ paths:
       operationId: updateVariable
       summary: Update a variable
       description: |
-        Only the fields sent are changed, and `null` clears a field. `name`, `source_name`, `role` and `dimensions` can't be `null`. Increases the dataset's `version` if anything changed.
+        Only the fields sent are changed, and `null` clears a field. `key`, `source_name`, `role` and `dimensions` can't be `null`. Increases the dataset's `version` if anything changed.
 
-        Renaming a coordinate also renames it in the `dimensions` of the variables that use it (and in its own, unless `dimensions` is sent). Renaming a data variable also renames it in the `flag_for` of its flag variables.
+        Changing a coordinate's key also changes it in the `dimensions` of the variables that use it (and in its own, unless `dimensions` is sent). Changing a data variable's key also changes it in the `flag_for` of its flag variables.
 
         The dataset's variables are checked as a whole after the change, like in `PUT /datasets/{dataset_id}/variables`. So a change that breaks another variable is rejected too, e.g. turning a coordinate that other variables use as a dimension into a data variable.
 
-        `legacy_axis` can't be changed: it can only be set when the variable is added. It stays the same when the variable is renamed, so old links keep pointing to it.
+        `legacy_axis` can't be changed: it can only be set when the variable is added. It stays the same when the variable's key changes, so old links keep pointing to it.
 
         The variables can't be changed while a fetch, sync or rebuild of the dataset is queued or running.
 
@@ -823,16 +823,16 @@ paths:
                 detail: Variable 999 not found
                 code: not_found
         "409":
-          description: Another variable of the dataset already has this name, or a fetch, sync or rebuild of the dataset is queued or running.
+          description: Another variable of the dataset already has this key, or a fetch, sync or rebuild of the dataset is queued or running.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
               examples:
                 already_exists:
-                  summary: The name is taken
+                  summary: The key is taken
                   value:
-                    detail: Dataset 123 already has a variable named temperature
+                    detail: Dataset 123 already has a variable with key temperature
                     code: already_exists
                 job_in_progress:
                   summary: A job of the dataset is running
@@ -1425,7 +1425,7 @@ paths:
                   variable:
                     id: 903
                     dataset_id: 123
-                    name: temperature
+                    key: temperature
                     source_name: temp
                     role: data
                     dimensions: [time, depth]
@@ -2531,7 +2531,7 @@ paths:
 
         **Flags**: values are returned as stored. Flag variables are returned when they're requested, like any variable. With `mask=true`, values flagged as bad are replaced by `null`: those where one of the variable's flags isn't 0, even if the flags aren't requested. A missing flag keeps the value, and the flags themselves are never masked. Issues never mask values: they're listed at `GET /datasets/{dataset_id}/issues`.
 
-        **Formats:** JSON by default. `format=csv` returns one row per time (or per sample of a cast), with a column per coordinate and variable named after it, and an empty field for a missing value. It's only for `timeSeries` and `profile` datasets, as a `timeSeriesProfile` has variables on two dimensions (400). `format=binary` is for clients that plot a lot of data, such as the website: the same document as a JSON header, followed by the values as little-endian typed arrays (times as `float64` milliseconds since 1970-01-01 UTC, depths `float64`, variables `float32` with NaN for missing values). The body is the header's length (`uint32`), the header (padded with spaces to a multiple of 8 bytes), then the arrays, each at a multiple of 8 bytes. In the header, each `values` is replaced by `{dtype, shape, offset}`, the offset counted from the end of the header.
+        **Formats:** JSON by default. `format=csv` returns one row per time (or per sample of a cast), with a column per coordinate and variable headed by its key, and an empty field for a missing value. It's only for `timeSeries` and `profile` datasets, as a `timeSeriesProfile` has variables on two dimensions (400). `format=binary` is for clients that plot a lot of data, such as the website: the same document as a JSON header, followed by the values as little-endian typed arrays (times as `float64` milliseconds since 1970-01-01 UTC, depths `float64`, variables `float32` with NaN for missing values). The body is the header's length (`uint32`), the header (padded with spaces to a multiple of 8 bytes), then the arrays, each at a multiple of 8 bytes. In the header, each `values` is replaced by `{dtype, shape, offset}`, the offset counted from the end of the header.
 
         **Size:** responses above about a certain size are refused with 413, pointing to `POST /exports` with the same dataset and period. A time range without data returns empty arrays.
 
@@ -4458,10 +4458,10 @@ components:
       type: object
       description: The fields of a variable that inspect also suggests, all but `parameter_id`.
       properties:
-        name:
+        key:
           type: string
           pattern: "^[a-z][a-z0-9_]*$"
-          description: Name used by the API, e.g. in `?variables=temperature`. Unique in the dataset.
+          description: Identifies the variable in the API, e.g. in `?variables=temperature`. Unique in the dataset.
           examples: [temperature]
         source_name:
           type: string
@@ -4472,7 +4472,7 @@ components:
         dimensions:
           type: array
           minItems: 1
-          description: Names of the `time` and `coordinate` variables this variable runs along, in the order of the data. A coordinate's only dimension is itself.
+          description: Keys of the `time` and `coordinate` variables this variable runs along, in the order of the data. A coordinate's only dimension is itself.
           items:
             type: string
           examples: [[time, depth]]
@@ -4485,7 +4485,7 @@ components:
           description: Tells apart variables of the same parameter, e.g. `at 2m` and `at 4m` for two air temperatures.
         flag_for:
           type: [string, "null"]
-          description: For `flag` variables, the name of the data variable they flag (required). `null` for other roles.
+          description: For `flag` variables, the key of the data variable they flag (required). `null` for other roles.
           examples: [temperature]
         description:
           type: [string, "null"]
@@ -4518,13 +4518,13 @@ components:
       allOf:
         - $ref: "#/components/schemas/VariableBase"
         - type: object
-          required: [name, source_name, role, dimensions]
+          required: [key, source_name, role, dimensions]
           properties:
             legacy_axis:
               $ref: "#/components/schemas/LegacyAxis"
 
     VariableUpdate:
-      description: Changes to a variable. Only the fields sent are changed, and `null` clears a field. `name`, `source_name`, `role` and `dimensions` can't be `null`. Other fields, such as `legacy_axis`, are rejected.
+      description: Changes to a variable. Only the fields sent are changed, and `null` clears a field. `key`, `source_name`, `role` and `dimensions` can't be `null`. Other fields, such as `legacy_axis`, are rejected.
       allOf:
         - $ref: "#/components/schemas/VariableBase"
 
@@ -4533,7 +4533,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/VariableBase"
         - type: object
-          required: [id, dataset_id, name, source_name, role, dimensions, unit, parameter_id, detail, flag_for, description, decoding, legacy_axis]
+          required: [id, dataset_id, key, source_name, role, dimensions, unit, parameter_id, detail, flag_for, description, decoding, legacy_axis]
           properties:
             id:
               type: integer
@@ -5121,7 +5121,7 @@ components:
     DataResponse:
       type: object
       description: |
-        A dataset's values, described by themselves. Coordinates and variables are keyed by name.
+        A dataset's values, described by themselves. Coordinates and variables are keyed by their key.
         A `timeSeries` has `coordinates` and `variables`. A `profile` has one cast: `profile`, and `coordinates` and `variables` on its samples. A `timeSeriesProfile` has `blocks` instead, one per period of constant depths.
       required: [dataset_id, version, feature_type, query]
       properties:
@@ -5306,7 +5306,7 @@ components:
           enum: [raw, day, month, year]
         variables:
           type: object
-          description: Data variables, keyed by name.
+          description: Data variables, keyed by their key.
           additionalProperties:
             $ref: "#/components/schemas/AvailabilityVariable"
         issues:
@@ -5699,7 +5699,7 @@ components:
     variables:
       name: variables
       in: query
-      description: Variables to return, by name, separated by commas. Leave it out for all variables.
+      description: Variables to return, by key, separated by commas. Leave it out for all variables.
       style: form
       explode: false
       schema:
@@ -5963,7 +5963,7 @@ components:
         variables:
           - id: 901
             dataset_id: 123
-            name: time
+            key: time
             source_name: time
             role: time
             dimensions: [time]
@@ -5976,7 +5976,7 @@ components:
             decoding: null
           - id: 902
             dataset_id: 123
-            name: depth
+            key: depth
             source_name: depth
             role: coordinate
             dimensions: [depth]
@@ -5989,7 +5989,7 @@ components:
             decoding: null
           - id: 903
             dataset_id: 123
-            name: temperature
+            key: temperature
             source_name: temp
             role: data
             dimensions: [time, depth]
@@ -6003,7 +6003,7 @@ components:
               missing_values: [-9999]
           - id: 904
             dataset_id: 123
-            name: temperature_qual
+            key: temperature_qual
             source_name: temp_qual
             role: flag
             dimensions: [time, depth]
@@ -6098,7 +6098,7 @@ components:
       value:
         id: 903
         dataset_id: 123
-        name: temperature
+        key: temperature
         source_name: temp
         role: data
         dimensions: [time, depth]
@@ -6324,7 +6324,7 @@ components:
           latitude: 46.5004
           longitude: 6.6588
         variables:
-          - name: time
+          - key: time
             source_name: time
             role: time
             dimensions: [time]
@@ -6344,7 +6344,7 @@ components:
               units: seconds since 1970-01-01 00:00:00
               long_name: time
             sample: { count: 4320, missing: 0, min: 1717200000, max: 1719791400 }
-          - name: depth
+          - key: depth
             source_name: depth
             role: coordinate
             dimensions: [depth]
@@ -6364,7 +6364,7 @@ components:
               units: m
               long_name: depth
             sample: { count: 32, missing: 0, min: 0.5, max: 16 }
-          - name: temp
+          - key: temp
             source_name: temp
             role: data
             dimensions: [time, depth]
@@ -6385,7 +6385,7 @@ components:
               units: degC
               long_name: Water temperature
             sample: { count: 34560, missing: 97, min: 8.83, max: 23.07 }
-          - name: temp_qual
+          - key: temp_qual
             source_name: temp_qual
             role: flag
             dimensions: [time, depth]

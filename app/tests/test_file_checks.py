@@ -14,7 +14,7 @@ TIMES = np.array([1_700_000_000, 1_700_000_600, 1_700_001_200], dtype="float64")
 
 
 def variable(name: str, role=VariableRole.data, dimensions=("time",), unit: str | None = None, source_name: str | None = None) -> Variable:
-  return Variable(dataset_id=1, name=name, source_name=source_name or name, role=role, dimensions=list(dimensions), unit=unit)
+  return Variable(dataset_id=1, key=name, source_name=source_name or name, role=role, dimensions=list(dimensions), unit=unit)
 
 
 VARIABLES = [

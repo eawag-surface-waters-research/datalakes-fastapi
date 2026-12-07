@@ -31,7 +31,7 @@ async def in_read_pool[T](fn: Callable[..., T], *args) -> T:
 class Data:
   times: np.ndarray  # datetime64[ns] in UTC, sorted
   axis: np.ndarray | None  # the values of the dataset's second axis (e.g. depths) in the requested range, sorted. `None` for a dataset without one
-  values: dict[str, np.ndarray]  # variable name -> its values on (time,) or (time, axis), NaN where missing
+  values: dict[str, np.ndarray]  # variable key -> its values on (time,) or (time, axis), NaN where missing
 
 
 def read_data(
@@ -226,7 +226,7 @@ class CastData:
   latitude: float  # NaN where unknown
   longitude: float
   size: int  # the number of the cast's samples
-  values: dict[str, np.ndarray]  # variable name -> its values on the samples, NaN where missing (NaT for times)
+  values: dict[str, np.ndarray]  # variable key -> its values on the samples, NaN where missing (NaT for times)
 
 
 def read_cast_data(store: Store, names: list[str], selection: dict[str, datetime | None] | None) -> CastData | None:

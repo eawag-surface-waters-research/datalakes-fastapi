@@ -50,7 +50,7 @@ class Problem:
   code: ProblemCode
   file: str  # the file's name
   detail: str  # what was expected and found, without the file's name, so the same problem in many files can be grouped
-  variable: str | None = None  # the name of the dataset's variable it's about, if any
+  variable: str | None = None  # the key of the dataset's variable it's about, if any
 
   @property
   def message(self) -> str:
@@ -127,7 +127,7 @@ def check_file(
             ProblemCode.missing_variable,
             path.name,
             f"no variable '{variable.source_name}'{label}",
-            variable.name,
+            variable.key,
           )
         )
         continue
@@ -156,8 +156,8 @@ def check_file(
 
 
 def _label(variable: VariableCommon) -> str:
-  """How a message names the dataset's variable, if its name differs from the source_name."""
-  return "" if variable.name == variable.source_name else f" (source of '{variable.name}')"
+  """How a message names the dataset's variable, if its key differs from the source_name."""
+  return "" if variable.key == variable.source_name else f" (source of '{variable.key}')"
 
 
 def _check_dimensions(name: str, variable: VariableCommon, var: xr.Variable, check: FileCheck) -> None:
@@ -168,7 +168,7 @@ def _check_dimensions(name: str, variable: VariableCommon, var: xr.Variable, che
         ProblemCode.wrong_dimensions,
         name,
         f"variable '{variable.source_name}'{_label(variable)} has dimensions ({', '.join(found)}), expected ({', '.join(variable.dimensions)})",
-        variable.name,
+        variable.key,
       )
     )
 
@@ -183,7 +183,7 @@ def _check_unnecessary_dimensions(name: str, variable: VariableCommon, var: xr.V
         name,
         f"variable '{variable.source_name}'{_label(variable)} has dimensions of length 1 other than time and depth: ({', '.join(unnecessary)}). "
         "Remove them from the file",
-        variable.name,
+        variable.key,
       )
     )
 
@@ -201,7 +201,7 @@ def _check_unique_axis_values(name: str, variable: VariableCommon, axis_values: 
         name,
         f"{'depth' if vertical else 'axis'} variable '{variable.source_name}'{_label(variable)} has the same value more than once: "
         f"{', '.join(f'{value:g}' for value in repeated)}. Each {'depth' if vertical else 'value'} must occur once",
-        variable.name,
+        variable.key,
       )
     )
 
@@ -217,7 +217,7 @@ def _check_unit(name: str, variable: VariableCommon, var: xr.Variable, check: Fi
       ProblemCode.unit_mismatch,
       name,
       f"variable '{variable.source_name}'{_label(variable)} has {what}, expected {variable.unit!r}",
-      variable.name,
+      variable.key,
     )
   )
 
@@ -231,7 +231,7 @@ def _check_time(name: str, variable: VariableCommon, var: xr.Variable, check: Fi
         ProblemCode.invalid_time_units,
         name,
         f"time variable '{variable.source_name}'{_label(variable)} has units {units!r}, not CF units like {CF_TIME_UNITS_EXAMPLE!r}",
-        variable.name,
+        variable.key,
       )
     )
     return
@@ -243,7 +243,7 @@ def _check_time(name: str, variable: VariableCommon, var: xr.Variable, check: Fi
         ProblemCode.invalid_time_units,
         name,
         f"time variable '{variable.source_name}'{_label(variable)} has {values.dtype} values, expected numbers",
-        variable.name,
+        variable.key,
       )
     )
     return
@@ -267,6 +267,6 @@ def _check_time(name: str, variable: VariableCommon, var: xr.Variable, check: Fi
         ProblemCode.invalid_time_units,
         name,
         f"time variable '{variable.source_name}'{_label(variable)} can't be decoded with units {units!r}: {exc}",
-        variable.name,
+        variable.key,
       )
     )

@@ -12,15 +12,15 @@ from app.schemas.variables import VariableBase, VariableCommon
 UNIX_UNITS = "seconds since 1970-01-01 00:00:00"
 NEW_YEAR_2024 = 1_704_067_200  # 2024-01-01 00:00:00 UTC
 
-TIME = VariableCommon(name="time", source_name="time", role=VariableRole.time, dimensions=["time"])
+TIME = VariableCommon(key="time", source_name="time", role=VariableRole.time, dimensions=["time"])
 TEMPERATURE = VariableCommon(
-  name="temperature", source_name="temp", role=VariableRole.data, dimensions=["time"], unit="degC", description="Water temperature"
+  key="temperature", source_name="temp", role=VariableRole.data, dimensions=["time"], unit="degC", description="Water temperature"
 )
 VARIABLES = [TIME, TEMPERATURE]
 TS = FeatureType.time_series
 TSP = FeatureType.time_series_profile
 
-DEPTH = VariableCommon(name="depth", source_name="depth", role=VariableRole.coordinate, dimensions=["depth"], unit="m")
+DEPTH = VariableCommon(key="depth", source_name="depth", role=VariableRole.coordinate, dimensions=["depth"], unit="m")
 PROFILE_TEMPERATURE = TEMPERATURE.model_copy(update={"dimensions": ["time", "depth"]})
 PROFILE_VARIABLES = [TIME, DEPTH, PROFILE_TEMPERATURE]
 
@@ -53,7 +53,7 @@ def test_missing_values_become_nan(tmp_path):
 
 def test_integer_variable_with_decoding_becomes_float(tmp_path):
   path = netcdf(tmp_path / "a.nc", [NEW_YEAR_2024, NEW_YEAR_2024 + 600], [1.0, 2.0], count=("time", np.array([3, -9999], dtype="int32")))
-  count = VariableCommon(name="count", source_name="count", role=VariableRole.data, dimensions=["time"], decoding={"missing_values": [-9999]})
+  count = VariableCommon(key="count", source_name="count", role=VariableRole.data, dimensions=["time"], decoding={"missing_values": [-9999]})
 
   ds = read_file(path, [TIME, count], TS)
   assert np.array_equal(ds["count"].values, [3.0, np.nan], equal_nan=True)
@@ -65,7 +65,7 @@ def test_renames_the_time_dimension(tmp_path):
     coords={"datetime": ("t", np.array([NEW_YEAR_2024, NEW_YEAR_2024 + 60], dtype="float64"), {"units": UNIX_UNITS})},
   )
   ds.to_netcdf(tmp_path / "a.nc")
-  time = VariableCommon(name="time", source_name="datetime", role=VariableRole.time, dimensions=["t"])
+  time = VariableCommon(key="time", source_name="datetime", role=VariableRole.time, dimensions=["t"])
   temperature = TEMPERATURE.model_copy(update={"dimensions": ["t"]})
 
   data = read_file(tmp_path / "a.nc", [time, temperature], TS)
@@ -87,7 +87,7 @@ def test_other_calendars_are_converted(tmp_path):
 
 def test_variable_not_on_the_time_dimension_fails(tmp_path):
   path = netcdf(tmp_path / "a.nc", [NEW_YEAR_2024], [1.0], offset=("depth", np.array([1.0, 2.0])))
-  offset = VariableCommon(name="offset", source_name="offset", role=VariableRole.data, dimensions=["depth"])
+  offset = VariableCommon(key="offset", source_name="offset", role=VariableRole.data, dimensions=["depth"])
   with pytest.raises(DataError, match=r"a.nc: variable 'offset' has dimensions \(depth\), a timeSeries needs \(time\)"):
     read_file(path, [*VARIABLES, offset], TS)
 
@@ -148,10 +148,10 @@ def test_profile_renames_the_dimensions(tmp_path):
   )
   ds.to_netcdf(tmp_path / "a.nc")
   variables = [
-    VariableCommon(name="time", source_name="datetime", role=VariableRole.time, dimensions=["t"]),
-    VariableCommon(name="depth", source_name="Z", role=VariableRole.coordinate, dimensions=["z"]),
-    VariableCommon(name="temperature", source_name="T", role=VariableRole.data, dimensions=["t", "z"]),
-    VariableCommon(name="battery", source_name="battery", role=VariableRole.data, dimensions=["t"]),
+    VariableCommon(key="time", source_name="datetime", role=VariableRole.time, dimensions=["t"]),
+    VariableCommon(key="depth", source_name="Z", role=VariableRole.coordinate, dimensions=["z"]),
+    VariableCommon(key="temperature", source_name="T", role=VariableRole.data, dimensions=["t", "z"]),
+    VariableCommon(key="battery", source_name="battery", role=VariableRole.data, dimensions=["t"]),
   ]
 
   data = read_file(tmp_path / "a.nc", variables, TSP)
@@ -165,7 +165,7 @@ def test_profile_needs_one_depth_variable(tmp_path):
   with pytest.raises(DataError, match=r"exactly one coordinate variable on its depth dimension, e.g. depth\(depth\), the dataset has 0"):
     read_file(path, [TIME, PROFILE_TEMPERATURE], TSP)
 
-  pressure = DEPTH.model_copy(update={"name": "pressure"})
+  pressure = DEPTH.model_copy(update={"key": "pressure"})
   with pytest.raises(DataError, match="the dataset has 2: depth, pressure"):
     read_file(path, [*PROFILE_VARIABLES, pressure], TSP)
 
@@ -188,7 +188,7 @@ def test_profile_depth_that_varies_over_time_fails(tmp_path):
 
 def test_profile_variable_on_another_dimension_fails(tmp_path):
   path = profile_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024], [1.0], [[1.0]], spectrum=("wavelength", np.array([1.0, 2.0])))
-  spectrum = VariableCommon(name="spectrum", source_name="spectrum", role=VariableRole.data, dimensions=["wavelength"])
+  spectrum = VariableCommon(key="spectrum", source_name="spectrum", role=VariableRole.data, dimensions=["wavelength"])
   message = r"a.nc: variable 'spectrum' has dimensions \(wavelength\), a timeSeriesProfile needs \(time\) or \(time, depth\)"
   with pytest.raises(DataError, match=message):
     read_file(path, [*PROFILE_VARIABLES, spectrum], TSP)
@@ -202,8 +202,8 @@ def test_profile_datasets_cant_be_written_yet(tmp_path):
 
 # a timeSeries with an axis that isn't vertical, e.g. the wavelength of spectra
 
-WAVELENGTH = VariableCommon(name="wavelength", source_name="wavelength", role=VariableRole.coordinate, dimensions=["wavelength"], unit="nm")
-RSR = VariableCommon(name="rsr", source_name="rsr", role=VariableRole.data, dimensions=["wavelength", "time"], unit="1/sr")
+WAVELENGTH = VariableCommon(key="wavelength", source_name="wavelength", role=VariableRole.coordinate, dimensions=["wavelength"], unit="nm")
+RSR = VariableCommon(key="rsr", source_name="rsr", role=VariableRole.data, dimensions=["wavelength", "time"], unit="1/sr")
 SPECTRAL_VARIABLES = [TIME, WAVELENGTH, RSR]
 
 
@@ -223,7 +223,7 @@ def spectral_netcdf(path: Path, times, wavelengths, values, **extra) -> Path:
 def test_spectra_are_read_on_time_and_wavelength(tmp_path):
   ed = ("time", np.array([0.0, 1.0]))  # a sensor setting on time only
   path = spectral_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024, NEW_YEAR_2024 + 900], [400.0, 401.0, 402.0], [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], ed=ed)
-  variables = [*SPECTRAL_VARIABLES, VariableCommon(name="ed", source_name="ed", role=VariableRole.data, dimensions=["time"])]
+  variables = [*SPECTRAL_VARIABLES, VariableCommon(key="ed", source_name="ed", role=VariableRole.data, dimensions=["time"])]
 
   ds = read_file(path, variables, TS)
   assert ds["rsr"].dims == ("time", "wavelength")  # rsr(wavelength, time) is transposed
@@ -242,7 +242,7 @@ def test_a_time_series_axis_isnt_vertical():
 
 def test_a_time_series_has_at_most_one_axis(tmp_path):
   path = spectral_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024], [400.0], [[1.0]])
-  band = WAVELENGTH.model_copy(update={"name": "band", "source_name": "band", "dimensions": ["band"]})
+  band = WAVELENGTH.model_copy(update={"key": "band", "source_name": "band", "dimensions": ["band"]})
   with pytest.raises(
     DataError, match=r"a timeSeries can have at most one coordinate variable on a dimension other than time, .* has 2: wavelength, band"
   ):
@@ -251,7 +251,7 @@ def test_a_time_series_has_at_most_one_axis(tmp_path):
 
 def test_a_time_series_axis_on_time_fails(tmp_path):
   path = spectral_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024], [400.0], [[1.0]], band=(("wavelength", "time"), np.array([[1.0]])))
-  band = WAVELENGTH.model_copy(update={"name": "band", "source_name": "band"})  # declared on (wavelength), but 2-D in the file
+  band = WAVELENGTH.model_copy(update={"key": "band", "source_name": "band"})  # declared on (wavelength), but 2-D in the file
   with pytest.raises(DataError, match=r"a.nc: axis variable 'band' has dimensions \(wavelength, time\), a timeSeries needs one other than time"):
     read_file(path, [TIME, band, RSR], TS)
 
@@ -259,14 +259,12 @@ def test_a_time_series_axis_on_time_fails(tmp_path):
 # a profile: one cast per file, every variable on one sample dimension, as in datasets 674 and 667
 DEPTH_PARAMETER = 2
 PRESSURE_PARAMETER = 18
-CAST_TIME = VariableBase(name="time", source_name="time", role=VariableRole.time, dimensions=["time"], parameter_id=1)
-CAST_DEPTH = VariableBase(
-  name="depth", source_name="depth", role=VariableRole.coordinate, dimensions=["time"], unit="m", parameter_id=DEPTH_PARAMETER
-)
+CAST_TIME = VariableBase(key="time", source_name="time", role=VariableRole.time, dimensions=["time"], parameter_id=1)
+CAST_DEPTH = VariableBase(key="depth", source_name="depth", role=VariableRole.coordinate, dimensions=["time"], unit="m", parameter_id=DEPTH_PARAMETER)
 CAST_PRESSURE = VariableBase(
-  name="pressure", source_name="Press", role=VariableRole.coordinate, dimensions=["time"], unit="dbar", parameter_id=PRESSURE_PARAMETER
+  key="pressure", source_name="Press", role=VariableRole.coordinate, dimensions=["time"], unit="dbar", parameter_id=PRESSURE_PARAMETER
 )
-CAST_TEMPERATURE = VariableBase(name="temperature", source_name="Temp", role=VariableRole.data, dimensions=["time"], unit="degC", parameter_id=5)
+CAST_TEMPERATURE = VariableBase(key="temperature", source_name="Temp", role=VariableRole.data, dimensions=["time"], unit="degC", parameter_id=5)
 CAST_VARIABLES = [CAST_TIME, CAST_DEPTH, CAST_PRESSURE, CAST_TEMPERATURE]
 
 
@@ -345,7 +343,7 @@ def test_cast_without_a_full_location_has_none(tmp_path):
 
 def test_cast_variable_on_another_dimension_fails(tmp_path):
   path = cast_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024, NEW_YEAR_2024 + 1], [0.5, 1.0], [1.0, 2.0], spectrum=("band", [1.0, 2.0, 3.0]))
-  spectrum = VariableBase(name="spectrum", source_name="spectrum", role=VariableRole.data, dimensions=["time"])
+  spectrum = VariableBase(key="spectrum", source_name="spectrum", role=VariableRole.data, dimensions=["time"])
   with pytest.raises(DataError, match=r"variable 'spectrum' has dimensions \(band\), a profile needs \(time\)"):
     read_cast(path, [*CAST_VARIABLES, spectrum])
 
@@ -359,16 +357,16 @@ def test_cast_depth_variable_is_the_coordinate_with_the_depth_parameter():
   [
     ([CAST_TIME, CAST_PRESSURE, CAST_TEMPERATURE], "exactly one coordinate variable with the parameter depth, the dataset has 0"),
     (
-      [*CAST_VARIABLES, CAST_DEPTH.model_copy(update={"name": "depth2", "source_name": "depth2"})],
+      [*CAST_VARIABLES, CAST_DEPTH.model_copy(update={"key": "depth2", "source_name": "depth2"})],
       "exactly one coordinate variable with the parameter depth, the dataset has 2: depth, depth2",
     ),
     (
-      [*CAST_VARIABLES, CAST_TEMPERATURE.model_copy(update={"name": "grid", "dimensions": ["time", "depth"]})],
+      [*CAST_VARIABLES, CAST_TEMPERATURE.model_copy(update={"key": "grid", "dimensions": ["time", "depth"]})],
       r"every variable is on the time variable's dimension \(time\), these aren't: grid",
     ),
     ([CAST_TIME.model_copy(update={"dimensions": ["time", "depth"]}), CAST_DEPTH], r"time variable 'time' has dimensions \(time, depth\)"),
     (
-      [*CAST_VARIABLES, CAST_TEMPERATURE.model_copy(update={"name": "latitude"})],
+      [*CAST_VARIABLES, CAST_TEMPERATURE.model_copy(update={"key": "latitude"})],
       "the names profile_time, latitude, longitude, row_size are kept for the casts' own values, rename: latitude",
     ),
   ],

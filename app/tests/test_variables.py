@@ -6,10 +6,10 @@ from sqlmodel import col, select
 from app.enums import DatasetKind, JobStatus, JobType
 from app.models import Dataset, Issue, Job, Parameter, Variable
 
-TIME = {"name": "time", "source_name": "time", "role": "time", "dimensions": ["time"], "parameter_id": 1}
-DEPTH = {"name": "depth", "source_name": "depth", "role": "coordinate", "dimensions": ["depth"], "unit": "m"}
+TIME = {"key": "time", "source_name": "time", "role": "time", "dimensions": ["time"], "parameter_id": 1}
+DEPTH = {"key": "depth", "source_name": "depth", "role": "coordinate", "dimensions": ["depth"], "unit": "m"}
 TEMPERATURE = {
-  "name": "temperature",
+  "key": "temperature",
   "source_name": "temp",
   "role": "data",
   "dimensions": ["time", "depth"],
@@ -18,7 +18,7 @@ TEMPERATURE = {
   "decoding": {"missing_values": [-9999]},
 }
 TEMPERATURE_FLAG = {
-  "name": "temperature_qual",
+  "key": "temperature_qual",
   "source_name": "temp_qual",
   "role": "flag",
   "dimensions": ["time", "depth"],
@@ -88,12 +88,12 @@ async def test_set_variables(client, session):
   response = await client.put(f"/datasets/{dataset.id}/variables", json=THERMISTOR_CHAIN)
   assert response.status_code == 200
   body = response.json()
-  assert [v["name"] for v in body] == ["time", "depth", "temperature", "temperature_qual"]
+  assert [v["key"] for v in body] == ["time", "depth", "temperature", "temperature_qual"]
   temperature = body[2]
   assert temperature == {
     "id": temperature["id"],
     "dataset_id": dataset.id,
-    "name": "temperature",
+    "key": "temperature",
     "source_name": "temp",
     "role": "data",
     "dimensions": ["time", "depth"],
@@ -106,7 +106,7 @@ async def test_set_variables(client, session):
     "legacy_axis": None,
   }
   assert body[3]["flag_for"] == "temperature"
-  assert [v.name for v in await stored_variables(session, dataset.id)] == ["time", "depth", "temperature", "temperature_qual"]
+  assert [v.key for v in await stored_variables(session, dataset.id)] == ["time", "depth", "temperature", "temperature_qual"]
   assert await version(session, dataset) == 2
 
 
@@ -139,15 +139,15 @@ async def test_set_variables_with_invalid_legacy_axis(client, session, axis):
 
 
 async def test_set_variables_replaces_the_stored_ones(client, session):
-  """Variables are matched by name: a kept name is updated in place, a new name is added and a missing name is removed."""
+  """Variables are matched by key: a kept key is updated in place, a new key is added and a missing key is removed."""
   dataset = await add_dataset(session)
   time, _depth, temperature = await add_variables(
     session, dataset.id, with_fields(TIME, legacy_axis="x"), with_fields(DEPTH, legacy_axis="y"), with_fields(TEMPERATURE, legacy_axis="z")
   )
-  oxygen = {"name": "oxygen", "source_name": "do", "role": "data", "dimensions": ["time"], "unit": "mg/L"}
+  oxygen = {"key": "oxygen", "source_name": "do", "role": "data", "dimensions": ["time"], "unit": "mg/L"}
   response = await client.put(f"/datasets/{dataset.id}/variables", json=[TIME, with_fields(TEMPERATURE, dimensions=["time"], unit="K"), oxygen])
   assert response.status_code == 200
-  body = {v["name"]: v for v in response.json()}
+  body = {v["key"]: v for v in response.json()}
   assert list(body) == ["time", "temperature", "oxygen"]
   # updated in place: same ID, legacy_axis kept as it wasn't sent
   assert (body["time"]["id"], body["time"]["legacy_axis"]) == (time.id, "x")
@@ -155,7 +155,7 @@ async def test_set_variables_replaces_the_stored_ones(client, session):
   assert (body["temperature"]["dimensions"], body["temperature"]["unit"]) == (["time"], "K")
   assert body["oxygen"]["legacy_axis"] is None
 
-  stored = {v.name: v for v in await stored_variables(session, dataset.id)}
+  stored = {v.key: v for v in await stored_variables(session, dataset.id)}
   assert set(stored) == {"time", "temperature", "oxygen"}  # depth was removed
   assert stored["temperature"].unit == "K"
   assert await version(session, dataset) == 2
@@ -194,7 +194,7 @@ async def test_set_variables_while_a_job_is_in_progress(client, session, status)
   response = await client.put(f"/datasets/{dataset.id}/variables", json=THERMISTOR_CHAIN)
   assert response.status_code == 409
   assert response.json() == {"detail": f"Dataset {dataset.id} already has a job {status} (job {job.id})", "code": "job_in_progress"}
-  assert [v.name for v in await stored_variables(session, dataset.id)] == ["time"]
+  assert [v.key for v in await stored_variables(session, dataset.id)] == ["time"]
 
 
 @pytest.mark.parametrize(
@@ -210,10 +210,10 @@ async def test_set_variables_while_a_job_is_in_progress(client, session, status)
       [TIME, DEPTH, TEMPERATURE, with_fields(TEMPERATURE_FLAG, dimensions=["temperature"])],
       "temperature_qual: dimension 'temperature' is not a time or coordinate variable of dataset {id}",
     ),
-    ([TIME, DEPTH, TEMPERATURE, TEMPERATURE], "Variable name 'temperature' is used more than once"),
+    ([TIME, DEPTH, TEMPERATURE, TEMPERATURE], "Variable key 'temperature' is used more than once"),
     (
       [TIME, DEPTH, TEMPERATURE, with_fields(TEMPERATURE_FLAG, flag_for=None)],
-      "temperature_qual: a flag variable needs flag_for, the name of the data variable it flags",
+      "temperature_qual: a flag variable needs flag_for, the key of the data variable it flags",
     ),
     ([TIME, DEPTH, with_fields(TEMPERATURE_FLAG, flag_for="oxygen")], "temperature_qual: flag_for 'oxygen' is not a data variable of dataset {id}"),
     ([TIME, DEPTH, with_fields(TEMPERATURE_FLAG, flag_for="depth")], "temperature_qual: flag_for 'depth' is not a data variable of dataset {id}"),
@@ -222,7 +222,7 @@ async def test_set_variables_while_a_job_is_in_progress(client, session, status)
       [TIME, DEPTH, TEMPERATURE, with_fields(TEMPERATURE_FLAG, dimensions=["time"])],
       "temperature_qual: a flag needs the dimensions of the variable it flags: temperature has time, depth",
     ),
-    ([with_fields(TIME, name="Time")], "1.name: String should match pattern '^[a-z][a-z0-9_]*$'"),
+    ([with_fields(TIME, key="Time")], "1.key: String should match pattern '^[a-z][a-z0-9_]*$'"),
     ([with_fields(TIME, dimensions=[])], "1.dimensions: List should have at least 1 item after validation, not 0"),
     ([with_fields(TIME, role="axis")], "1.role: Input should be 'time', 'coordinate', 'data' or 'flag'"),
   ],
@@ -230,13 +230,13 @@ async def test_set_variables_while_a_job_is_in_progress(client, session, status)
     "unknown_dimension",
     "repeated_dimension",
     "data_as_dimension",
-    "duplicate_name",
+    "duplicate_key",
     "flag_without_flag_for",
     "flag_for_unknown_variable",
     "flag_for_a_coordinate",
     "flag_for_on_a_coordinate",
     "flag_with_other_dimensions",
-    "invalid_name",
+    "invalid_key",
     "no_dimensions",
     "unknown_role",
   ],
@@ -250,7 +250,7 @@ async def test_set_invalid_variables(client, session, variables, detail):
   assert response.status_code == 422
   assert response.json() == {"detail": detail.format(id=dataset.id), "code": "validation_error"}
   # nothing changed
-  assert [v.name for v in await stored_variables(session, dataset.id)] == ["time"]
+  assert [v.key for v in await stored_variables(session, dataset.id)] == ["time"]
   assert await version(session, dataset) == 1
 
 
@@ -276,7 +276,7 @@ async def test_add_variables_one_by_one(client, session):
   assert body == {
     "id": body["id"],
     "dataset_id": dataset.id,
-    "name": "temperature_qual",
+    "key": "temperature_qual",
     "source_name": "temp_qual",
     "role": "flag",
     "dimensions": ["time", "depth"],
@@ -288,7 +288,7 @@ async def test_add_variables_one_by_one(client, session):
     "decoding": None,
     "legacy_axis": None,
   }
-  assert [v.name for v in await stored_variables(session, dataset.id)] == ["time", "depth", "temperature", "temperature_qual"]
+  assert [v.key for v in await stored_variables(session, dataset.id)] == ["time", "depth", "temperature", "temperature_qual"]
   assert await version(session, dataset) == 5  # one increase per variable
 
 
@@ -313,7 +313,7 @@ async def test_add_variable_before_its_coordinates(client, session):
     "detail": f"temperature: dimension 'depth' is not a time or coordinate variable of dataset {dataset.id}",
     "code": "validation_error",
   }
-  assert [v.name for v in await stored_variables(session, dataset.id)] == ["time"]
+  assert [v.key for v in await stored_variables(session, dataset.id)] == ["time"]
 
 
 async def test_add_variable_with_a_coordinate_of_another_dataset(client, session):
@@ -329,8 +329,8 @@ async def test_add_variable_with_a_coordinate_of_another_dataset(client, session
   ("variable", "detail"),
   [
     (with_fields(TEMPERATURE_FLAG, flag_for="oxygen"), "temperature_qual: flag_for 'oxygen' is not a data variable of dataset {id}"),
-    (with_fields(TEMPERATURE_FLAG, flag_for=None), "temperature_qual: a flag variable needs flag_for, the name of the data variable it flags"),
-    (with_fields(TEMPERATURE, name="oxygen", flag_for="temperature"), "oxygen: only flag variables can have flag_for"),
+    (with_fields(TEMPERATURE_FLAG, flag_for=None), "temperature_qual: a flag variable needs flag_for, the key of the data variable it flags"),
+    (with_fields(TEMPERATURE, key="oxygen", flag_for="temperature"), "oxygen: only flag variables can have flag_for"),
     (
       with_fields(TEMPERATURE_FLAG, dimensions=["time"]),
       "temperature_qual: a flag needs the dimensions of the variable it flags: temperature has time, depth",
@@ -352,11 +352,11 @@ async def test_add_variable_to_link_dataset(client, session):
   assert response.json() == {"detail": f"Dataset {dataset.id} is a link dataset and can't have variables", "code": "link_dataset"}
 
 
-async def test_add_variable_with_invalid_name(client, session):
+async def test_add_variable_with_invalid_key(client, session):
   dataset = await add_dataset(session)
-  response = await client.post(f"/datasets/{dataset.id}/variables", json=with_fields(TIME, name="2nd_time"))
+  response = await client.post(f"/datasets/{dataset.id}/variables", json=with_fields(TIME, key="2nd_time"))
   assert response.status_code == 422
-  assert response.json() == {"detail": "name: String should match pattern '^[a-z][a-z0-9_]*$'", "code": "validation_error"}
+  assert response.json() == {"detail": "key: String should match pattern '^[a-z][a-z0-9_]*$'", "code": "validation_error"}
 
 
 # ---------------------------------------------------------------------------
@@ -372,7 +372,7 @@ async def test_list_variables(client, session):
   response = await client.get(f"/datasets/{dataset.id}/variables")
   assert response.status_code == 200
   body = response.json()
-  assert [(v["name"], v["legacy_axis"]) for v in body] == [("time", "x"), ("depth", None), ("temperature", None), ("temperature_qual", None)]
+  assert [(v["key"], v["legacy_axis"]) for v in body] == [("time", "x"), ("depth", None), ("temperature", None), ("temperature_qual", None)]
   assert body[0]["parameter_id"] == 1
   assert "parameter" not in body[0]  # only the ID, never the whole parameter
 
@@ -406,7 +406,7 @@ async def test_delete_variable(client, session):
     response = await client.delete(f"/datasets/{dataset.id}/variables/{variable.id}")
     assert response.status_code == 204
     assert response.content == b""
-  assert [v.name for v in await stored_variables(session, dataset.id)] == ["time", "depth"]
+  assert [v.key for v in await stored_variables(session, dataset.id)] == ["time", "depth"]
   assert await session.get(Issue, issue_id) is None  # removed with its variable
   assert await version(session, dataset) == 3
 
@@ -460,9 +460,9 @@ async def test_update_variable(client, session):
   response = await client.patch(f"/datasets/{dataset.id}/variables/{temperature.id}", json={"unit": "K", "decoding": None})
   assert response.status_code == 200
   body = response.json()
-  assert (body["id"], body["name"], body["unit"], body["decoding"]) == (temperature.id, "temperature", "K", None)
+  assert (body["id"], body["key"], body["unit"], body["decoding"]) == (temperature.id, "temperature", "K", None)
   assert body["parameter_id"] == 5  # not sent, so unchanged
-  stored = {v.name: v for v in await stored_variables(session, dataset.id)}
+  stored = {v.key: v for v in await stored_variables(session, dataset.id)}
   assert (stored["temperature"].unit, stored["temperature"].decoding) == ("K", None)
   assert await version(session, dataset) == 2
 
@@ -476,42 +476,42 @@ async def test_update_variable_without_changes_keeps_the_version(client, session
   assert await version(session, dataset) == 1
 
 
-async def test_rename_coordinate(client, session):
-  """Renaming a coordinate renames it in its own dimensions and in those of the variables that use it. legacy_axis stays."""
+async def test_change_coordinate_key(client, session):
+  """Changing a coordinate's key changes it in its own dimensions and in those of the variables that use it. legacy_axis stays."""
   dataset = await add_dataset(session)
   _, depth, _, _ = await add_variables(session, dataset.id, TIME, with_fields(DEPTH, legacy_axis="y"), TEMPERATURE, TEMPERATURE_FLAG)
-  response = await client.patch(f"/datasets/{dataset.id}/variables/{depth.id}", json={"name": "z"})
+  response = await client.patch(f"/datasets/{dataset.id}/variables/{depth.id}", json={"key": "z"})
   assert response.status_code == 200
   assert (response.json()["dimensions"], response.json()["legacy_axis"]) == (["z"], "y")
-  stored = {v.name: v.dimensions for v in await stored_variables(session, dataset.id)}
+  stored = {v.key: v.dimensions for v in await stored_variables(session, dataset.id)}
   assert stored == {"time": ["time"], "z": ["z"], "temperature": ["time", "z"], "temperature_qual": ["time", "z"]}
   assert await version(session, dataset) == 2
 
 
-async def test_rename_data_variable_renames_it_in_its_flags(client, session):
+async def test_change_data_variable_key_changes_it_in_its_flags(client, session):
   dataset = await add_dataset(session)
   _, _, temperature, _ = await add_variables(session, dataset.id, *THERMISTOR_CHAIN)
-  response = await client.patch(f"/datasets/{dataset.id}/variables/{temperature.id}", json={"name": "water_temperature"})
+  response = await client.patch(f"/datasets/{dataset.id}/variables/{temperature.id}", json={"key": "water_temperature"})
   assert response.status_code == 200
-  stored = {v.name: v.flag_for for v in await stored_variables(session, dataset.id)}
+  stored = {v.key: v.flag_for for v in await stored_variables(session, dataset.id)}
   assert stored["temperature_qual"] == "water_temperature"
 
 
-async def test_rename_to_a_taken_name(client, session):
+async def test_change_to_a_taken_key(client, session):
   dataset = await add_dataset(session)
   _, depth = await add_variables(session, dataset.id, TIME, DEPTH)
-  response = await client.patch(f"/datasets/{dataset.id}/variables/{depth.id}", json={"name": "time"})
+  response = await client.patch(f"/datasets/{dataset.id}/variables/{depth.id}", json={"key": "time"})
   assert response.status_code == 409
-  assert response.json() == {"detail": f"Dataset {dataset.id} already has a variable named time", "code": "already_exists"}
+  assert response.json() == {"detail": f"Dataset {dataset.id} already has a variable with key time", "code": "already_exists"}
 
 
 @pytest.mark.parametrize(
   ("variable", "changes", "detail"),
   [
     ("temperature", {"dimensions": ["time", "oxygen"]}, "temperature: dimension 'oxygen' is not a time or coordinate variable of dataset {id}"),
-    ("depth", {"name": "z", "dimensions": ["depth"]}, "z: dimension 'depth' is not a time or coordinate variable of dataset {id}"),
+    ("depth", {"key": "z", "dimensions": ["depth"]}, "z: dimension 'depth' is not a time or coordinate variable of dataset {id}"),
     ("depth", {"role": "data"}, "depth: dimension 'depth' is not a time or coordinate variable of dataset {id}"),
-    ("temperature_qual", {"flag_for": None}, "temperature_qual: a flag variable needs flag_for, the name of the data variable it flags"),
+    ("temperature_qual", {"flag_for": None}, "temperature_qual: a flag variable needs flag_for, the key of the data variable it flags"),
     (
       "temperature_qual",
       {"dimensions": ["time"]},
@@ -533,7 +533,7 @@ async def test_update_variable_invalid(client, session, variable, changes, detai
   dataset = await add_dataset(session)
   # depth has no other users here, so changing its role isn't blocked before the checks
   chain = [TIME, DEPTH, TEMPERATURE, TEMPERATURE_FLAG] if variable != "depth" else [TIME, DEPTH]
-  stored = {v.name: v for v in await add_variables(session, dataset.id, *chain)}
+  stored = {v.key: v for v in await add_variables(session, dataset.id, *chain)}
   response = await client.patch(f"/datasets/{dataset.id}/variables/{stored[variable].id}", json=changes)
   assert response.status_code == 422
   assert response.json() == {"detail": detail.format(id=dataset.id), "code": "validation_error"}

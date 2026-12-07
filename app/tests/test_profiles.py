@@ -27,7 +27,7 @@ CASTS = [
   (datetime(2024, 7, 9, 8, 50, 30, tzinfo=UTC), [0.5, 3.0], {"latitude": 46.5, "longitude": 6.6}),
 ]
 TIMES = ["2024-05-14T08:32:00Z", "2024-06-11T09:05:00Z", "2024-06-11T21:05:00Z", "2024-07-09T08:50:30Z"]
-QUALITY = VariableBase(name="temperature_qual", source_name="Temp_qual", role=VariableRole.flag, dimensions=["time"], flag_for="temperature")
+QUALITY = VariableBase(key="temperature_qual", source_name="Temp_qual", role=VariableRole.flag, dimensions=["time"], flag_for="temperature")
 VARIABLES = [*CAST_VARIABLES, QUALITY]
 
 
