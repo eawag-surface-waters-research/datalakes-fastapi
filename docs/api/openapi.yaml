@@ -219,7 +219,8 @@ paths:
                       created_by: 4182730
                       parameters:
                         - id: 5
-                          name: Water temperature
+                          key: water_temperature
+                          displayname: Water temperature
                           unit: degC
                       site:
                         id: 1
@@ -483,11 +484,7 @@ paths:
         - **Drafts:** their variables are returned like any other.
         - **Link datasets** have no variables, so the list is empty.
 
-        Each variable has its `parameter` in full, unless `expand=false`.
-
         **Access:** public.
-      parameters:
-        - $ref: "#/components/parameters/expand"
       responses:
         "200":
           description: The variables.
@@ -512,16 +509,6 @@ paths:
                       legacy_axis: x
                       description: null
                       decoding: null
-                      parameter:
-                        id: 1
-                        name: Time
-                        cf_name: time
-                        description: Time of the measurement.
-                        unit: null
-                        characteristic: null
-                        name_de: Zeit
-                        name_fr: Temps
-                        name_it: Tempo
                     - id: 902
                       dataset_id: 123
                       name: depth
@@ -535,16 +522,6 @@ paths:
                       legacy_axis: y
                       description: Depth of each logger below the surface
                       decoding: null
-                      parameter:
-                        id: 2
-                        name: Depth
-                        cf_name: depth
-                        description: Distance below the water surface.
-                        unit: m
-                        characteristic: Physical
-                        name_de: Tiefe
-                        name_fr: Profondeur
-                        name_it: Profondità
                     - id: 903
                       dataset_id: 123
                       name: temperature
@@ -559,16 +536,6 @@ paths:
                       description: Water temperature from the calibrated loggers
                       decoding:
                         missing_values: [-9999]
-                      parameter:
-                        id: 5
-                        name: Water temperature
-                        cf_name: water_temperature
-                        description: In situ temperature of the water. Use a vertical coordinate variable to give the depth at which it applies.
-                        unit: degC
-                        characteristic: Physical
-                        name_de: Wassertemperatur
-                        name_fr: Température de l'eau
-                        name_it: Temperatura dell'acqua
                     - id: 904
                       dataset_id: 123
                       name: temperature_qual
@@ -582,16 +549,6 @@ paths:
                       legacy_axis: z1
                       description: 1 where the temperature failed the quality checks
                       decoding: null
-                      parameter:
-                        id: 27
-                        name: Quality flag
-                        cf_name: null
-                        description: Marks values that failed the quality checks.
-                        unit: null
-                        characteristic: null
-                        name_de: null
-                        name_fr: null
-                        name_it: null
         "404":
           $ref: "#/components/responses/NotFound"
     put:
@@ -1727,14 +1684,15 @@ paths:
                 $ref: "#/components/schemas/VocabularyEntryList"
               example:
                 - id: 5
-                  name: Water temperature
+                  key: water_temperature
+                  displayname: Water temperature
                   cf_name: water_temperature
                   description: In situ temperature of the water. Use a vertical coordinate variable to give the depth at which it applies.
                   unit: degC
                   characteristic: Physical
-                  name_de: Wassertemperatur
-                  name_fr: Température de l'eau
-                  name_it: Temperatura dell'acqua
+                  displayname_de: Wassertemperatur
+                  displayname_fr: Température de l'eau
+                  displayname_it: Temperatura dell'acqua
         "404":
           $ref: "#/components/responses/NotFound"
     post:
@@ -4430,12 +4388,15 @@ components:
 
     ParameterSummary:
       type: object
-      required: [id, name, unit]
+      required: [id, key, displayname, unit]
       properties:
         id:
           type: integer
           examples: [5]
-        name:
+        key:
+          type: string
+          examples: [water_temperature]
+        displayname:
           type: string
           examples: [Water temperature]
         unit:
@@ -4582,11 +4543,6 @@ components:
               examples: [123]
             legacy_axis:
               $ref: "#/components/schemas/LegacyAxis"
-            parameter:
-              description: The parameter of `parameter_id`, or `null`. Only with `expand=true`.
-              anyOf:
-                - $ref: "#/components/schemas/Parameter"
-                - type: "null"
 
     VariableList:
       type: array
@@ -4871,9 +4827,14 @@ components:
     ParameterBase:
       type: object
       description: A physical or chemical quantity, e.g. water temperature.
-      required: [name]
+      required: [key, displayname]
       properties:
-        name:
+        key:
+          type: string
+          pattern: "^[a-z][a-z0-9_]*$"
+          description: Identifies the parameter. Unique.
+          examples: [water_temperature]
+        displayname:
           type: string
           examples: [Water temperature]
         cf_name:
@@ -4890,11 +4851,11 @@ components:
           type: [string, "null"]
           description: Broad group, e.g. `Physical`, `Chemical` or `Biological`.
           examples: [Physical]
-        name_de:
+        displayname_de:
           type: [string, "null"]
-        name_fr:
+        displayname_fr:
           type: [string, "null"]
-        name_it:
+        displayname_it:
           type: [string, "null"]
 
     Parameter:
@@ -5970,7 +5931,8 @@ components:
         created_by: 4182730
         parameters:
           - id: 5
-            name: Water temperature
+            key: water_temperature
+            displayname: Water temperature
             unit: degC
         site:
           id: 1

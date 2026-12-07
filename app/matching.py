@@ -211,7 +211,7 @@ def _keys(parameters: Iterable[Parameter]) -> list[_Key]:
   return [
     _Key(parameter, text, words)
     for parameter in parameters
-    for text in (parameter.name, parameter.cf_name, parameter.name_de, parameter.name_fr, parameter.name_it)
+    for text in (parameter.displayname, parameter.cf_name, parameter.displayname_de, parameter.displayname_fr, parameter.displayname_it)
     if text and (words := _words(text))
   ]
 

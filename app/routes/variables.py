@@ -10,8 +10,7 @@ from app.enums import DatasetKind, VariableRole
 from app.errors import ApiError, ErrorResponse, not_found
 from app.models import Dataset, Parameter, Variable
 from app.openapi import PUBLIC_TAG
-from app.params import Expand
-from app.references import Reference, check_references, expand_references
+from app.references import Reference, check_references
 from app.routes.sync import CONFLICT_RESPONSE, ensure_no_active_job
 from app.schemas import ParameterRead, VariableBase, VariableCreate, VariableRead, VariableUpdate
 
@@ -139,30 +138,10 @@ async def stored_variables(session: SessionDep, dataset_id: int) -> list[Variabl
 
 ROLE_ORDER = {VariableRole.time: 0, VariableRole.coordinate: 1, VariableRole.data: 2, VariableRole.flag: 2}  # data and flags keep their order
 
-TIME_PARAMETER = {"id": 1, "name": "Time", "cf_name": "time", "description": "Time of the measurement.", "unit": None, "characteristic": None}
-DEPTH_PARAMETER = {
-  "id": 2,
-  "name": "Depth",
-  "cf_name": "depth",
-  "description": "Distance below the water surface.",
-  "unit": "m",
-  "characteristic": "Physical",
-}
-TEMPERATURE_PARAMETER = {
-  "id": 5,
-  "name": "Water temperature",
-  "cf_name": "water_temperature",
-  "description": "In situ temperature of the water.",
-  "unit": "degC",
-  "characteristic": "Physical",
-}
-NO_TRANSLATIONS = {"name_de": None, "name_fr": None, "name_it": None}
-
 
 @router.get(
   "/{dataset_id}/variables",
   response_model=list[VariableRead],
-  response_model_exclude_unset=True,  # leaves out the referenced objects unless they're expanded
   summary="List a dataset's variables",
   tags=[PUBLIC_TAG],
   responses={
@@ -171,13 +150,10 @@ NO_TRANSLATIONS = {"name_de": None, "name_fr": None, "name_it": None}
       "content": {
         "application/json": {
           "example": [
-            {**read_example(901, {**TIME, "legacy_axis": "x"}), "parameter": {**TIME_PARAMETER, **NO_TRANSLATIONS}},
-            {**read_example(902, {**DEPTH, "legacy_axis": "y"}), "parameter": {**DEPTH_PARAMETER, **NO_TRANSLATIONS}},
-            {
-              **read_example(903, {**TEMPERATURE, "legacy_axis": "z"}),
-              "parameter": {**TEMPERATURE_PARAMETER, **NO_TRANSLATIONS},
-            },
-            {**read_example(904, {**TEMPERATURE_FLAG, "legacy_axis": "z1"}), "parameter": None},
+            read_example(901, {**TIME, "legacy_axis": "x"}),
+            read_example(902, {**DEPTH, "legacy_axis": "y"}),
+            read_example(903, {**TEMPERATURE, "legacy_axis": "z"}),
+            read_example(904, {**TEMPERATURE_FLAG, "legacy_axis": "z1"}),
           ]
         }
       },
@@ -185,7 +161,7 @@ NO_TRANSLATIONS = {"name_de": None, "name_fr": None, "name_it": None}
     **NOT_FOUND_RESPONSE,
   },
 )
-async def list_variables(dataset_id: int, session: SessionDep, expand: Expand = True):
+async def list_variables(dataset_id: int, session: SessionDep):
   """
   Lists the variables of a dataset: coordinates (time, depth…) first, then data and flag variables.
 
@@ -193,28 +169,20 @@ async def list_variables(dataset_id: int, session: SessionDep, expand: Expand = 
 
   - **Drafts:** their variables are returned like any other.
   - **Link datasets** have no variables, so the list is empty.
-
-  Each variable has its `parameter` in full, unless `expand=false`.
   """
   if await session.get(Dataset, dataset_id) is None:
     raise not_found("Dataset", dataset_id)
 
-  stored = sorted(await stored_variables(session, dataset_id), key=lambda v: ROLE_ORDER[v.role])  # stable, so each role stays ordered by ID
-  variables = [VariableRead.model_validate(v) for v in stored]
-  if expand:
-    await expand_references(session, variables, REFERENCES)
-
-  return variables
+  return sorted(await stored_variables(session, dataset_id), key=lambda v: ROLE_ORDER[v.role])  # stable, so each role stays ordered by ID
 
 
 @router.put(
   "/{dataset_id}/variables",
   response_model=list[VariableRead],
-  response_model_exclude_unset=True,  # leaves out the referenced objects, which are never expanded here
   summary="Set all of a dataset's variables",
   responses={
     200: {
-      "description": "The dataset's variables, in the order sent. `parameter` isn't expanded.",
+      "description": "The dataset's variables, in the order sent.",
       "content": {
         "application/json": {
           "example": [read_example(901, TIME), read_example(902, DEPTH), read_example(903, TEMPERATURE), read_example(904, TEMPERATURE_FLAG)]
@@ -334,7 +302,6 @@ async def set_variables(
 @router.post(
   "/{dataset_id}/variables",
   response_model=VariableRead,
-  response_model_exclude_unset=True,  # leaves out the referenced objects, which are never expanded here
   status_code=201,
   summary="Add a variable",
   responses={
@@ -440,7 +407,6 @@ def renamed(names: list[str], old: str, new: str) -> list[str]:
 @router.patch(
   "/{dataset_id}/variables/{variable_id}",
   response_model=VariableRead,
-  response_model_exclude_unset=True,  # leaves out the referenced objects, which are never expanded here
   summary="Update a variable",
   responses={
     200: {

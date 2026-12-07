@@ -110,7 +110,7 @@ async def time_series(session, filesystem, tmp_path) -> TimeSeries:
   rng = np.random.default_rng(0)
   paths = [netcdf(tmp_path / "a.nc", DEC_31, 288, rng), netcdf(tmp_path / "b.nc", JAN_3, 144, rng)]
 
-  parameter = Parameter(name="Air temperature")
+  parameter = Parameter(key="air_temperature", displayname="Air temperature")
   session.add(parameter)
   await session.commit()
 

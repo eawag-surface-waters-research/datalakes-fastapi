@@ -580,7 +580,7 @@ async def add_casts(engine: AsyncEngine, bucket, depth_parameter: bool = True) -
   async with AsyncSession(engine) as session:
     depth = (await session.exec(select(Parameter).where(Parameter.cf_name == "depth"))).first()
     if depth is None:
-      depth = Parameter(name="Depth", cf_name="depth")
+      depth = Parameter(key="depth", displayname="Depth", cf_name="depth")
       session.add(depth)
       await session.flush()
     session.add(Variable(dataset_id=dataset_id, name="time", source_name="time", role=VariableRole.time, dimensions=["time"]))

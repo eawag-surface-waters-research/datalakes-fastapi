@@ -86,7 +86,7 @@ async def casts(session, filesystem, tmp_path) -> Dataset:
   dataset.time_start, dataset.time_end = written.time_start, written.time_end
   session.add(dataset)
 
-  depth = Parameter(name="Depth", cf_name="depth", unit="m")
+  depth = Parameter(key="depth", displayname="Depth", cf_name="depth", unit="m")
   session.add(depth)
   await session.flush()
   for variable in VARIABLES:

@@ -269,7 +269,13 @@ async def test_datasets_without_title_come_last(client, session):
 @pytest.fixture
 async def catalogue(session):
   """Three published datasets that differ in everything the list can be filtered by: the Geneva one is in the collection."""
-  session.add_all([SiteType(name="lake"), Parameter(id=5, name="Water temperature"), Parameter(id=6, name="Oxygen")])
+  session.add_all(
+    [
+      SiteType(name="lake"),
+      Parameter(id=5, key="water_temperature", displayname="Water temperature"),
+      Parameter(id=6, key="oxygen", displayname="Oxygen"),
+    ]
+  )
   await session.flush()
   session.add_all([Site(id=1, name="Lake Geneva", type="lake"), Site(id=2, name="Lake Zurich", type="lake")])
   await session.flush()

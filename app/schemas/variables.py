@@ -7,7 +7,6 @@ from sqlmodel import Field, SQLModel
 
 from app.enums import VariableRole
 from app.errors import invalid
-from app.schemas.vocabularies import ParameterRead
 from app.sql import enum_type
 
 NAME_PATTERN = r"^[a-z][a-z0-9_]*$"
@@ -87,4 +86,3 @@ class VariableRead(VariableBase):
   id: int
   dataset_id: int
   legacy_axis: str | None = Field(description=LEGACY_AXIS_DESCRIPTION)
-  parameter: ParameterRead | None = Field(default=None, description="The parameter of `parameter_id`. Only with `expand=true`.")

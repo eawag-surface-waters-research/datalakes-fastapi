@@ -68,9 +68,9 @@ async def test_inspect_file(client, session, filesystem):
   await add_file(session, filesystem, dataset.id, FILE)
   session.add_all(
     [
-      Parameter(id=1, name="Time", cf_name="time"),
-      Parameter(id=2, name="Depth", cf_name="depth"),
-      Parameter(id=5, name="Water temperature", cf_name="water_temperature"),
+      Parameter(id=1, key="time", displayname="Time", cf_name="time"),
+      Parameter(id=2, key="depth", displayname="Depth", cf_name="depth"),
+      Parameter(id=5, key="water_temperature", displayname="Water temperature", cf_name="water_temperature"),
     ]
   )
   await session.commit()
@@ -103,9 +103,9 @@ async def test_inspect_learns_from_published_datasets(client, session, filesyste
   """By its long_name, temp is Water temperature, but five published datasets chose Surface temperature for it."""
   session.add_all(
     [
-      Parameter(id=1, name="Time", cf_name="time"),
-      Parameter(id=5, name="Water temperature", cf_name="water_temperature"),
-      Parameter(id=68, name="Surface temperature", cf_name="surface_water_temperature"),
+      Parameter(id=1, key="time", displayname="Time", cf_name="time"),
+      Parameter(id=5, key="water_temperature", displayname="Water temperature", cf_name="water_temperature"),
+      Parameter(id=68, key="surface_temperature", displayname="Surface temperature", cf_name="surface_water_temperature"),
     ]
   )
   await session.commit()

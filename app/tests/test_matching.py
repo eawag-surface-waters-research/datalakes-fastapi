@@ -10,12 +10,12 @@ from app.schemas.inspect import InspectedVariable, InspectResult, SampleSummary
 
 SEED_PARAMETERS = [Parameter(**row) for row in json.loads((Path(__file__).parents[2] / "scripts" / "seed_data" / "parameters.json").read_text())]
 PARAMETERS = [
-  Parameter(id=1, name="Time", cf_name="time"),
-  Parameter(id=2, name="Depth", cf_name="depth"),
-  Parameter(id=5, name="Water temperature", cf_name="water_temperature"),
-  Parameter(id=22, name="Oxygen Saturation", cf_name="water_oxygen_saturation"),
-  Parameter(id=38, name="Salinity", cf_name="salinity"),
-  Parameter(id=140, name="Total organic carbon", cf_name=None),
+  Parameter(id=1, key="time", displayname="Time", cf_name="time"),
+  Parameter(id=2, key="depth", displayname="Depth", cf_name="depth"),
+  Parameter(id=5, key="water_temperature", displayname="Water temperature", cf_name="water_temperature"),
+  Parameter(id=22, key="oxygen_saturation", displayname="Oxygen Saturation", cf_name="water_oxygen_saturation"),
+  Parameter(id=38, key="salinity", displayname="Salinity", cf_name="salinity"),
+  Parameter(id=140, key="total_organic_carbon", displayname="Total organic carbon", cf_name=None),
 ]
 
 
@@ -128,7 +128,7 @@ def test_weak_matches_still_set_a_parameter(source_name):
 
 def test_several_equally_good_matches_pick_the_lowest_id():
   # listed first, but Water temperature (5) has the lower id
-  parameters = [Parameter(id=68, name="Surface temperature", cf_name="water_temperature"), *PARAMETERS]
+  parameters = [Parameter(id=68, key="surface_temperature", displayname="Surface temperature", cf_name="water_temperature"), *PARAMETERS]
   ids, warnings = guessed(variable("temp", long_name="Water temperature"), parameters=parameters)
   assert ids["temp"] == 5
   assert warnings == []
@@ -192,7 +192,11 @@ async def add_dataset(session, status: DatasetStatus, *variables: tuple[str, int
 
 async def test_parameter_history_counts_published_datasets_by_name(session):
   session.add_all(
-    [Parameter(id=5, name="Water temperature"), Parameter(id=11, name="Solar Irradiance"), Parameter(id=68, name="Surface temperature")]
+    [
+      Parameter(id=5, key="water_temperature", displayname="Water temperature"),
+      Parameter(id=11, key="solar_irradiance", displayname="Solar Irradiance"),
+      Parameter(id=68, key="surface_temperature", displayname="Surface temperature"),
+    ]
   )
   await session.commit()
   await add_dataset(session, DatasetStatus.published, ("TEMP", 68), ("Slrw", 11))

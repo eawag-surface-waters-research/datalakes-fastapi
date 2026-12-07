@@ -29,7 +29,13 @@ THERMISTOR_CHAIN = [TIME, DEPTH, TEMPERATURE, TEMPERATURE_FLAG]
 
 @pytest.fixture(autouse=True)
 async def vocabularies(session):
-  session.add_all([Parameter(id=1, name="Time"), Parameter(id=5, name="Water temperature"), Parameter(id=6, name="Air Temperature")])
+  session.add_all(
+    [
+      Parameter(id=1, key="time", displayname="Time"),
+      Parameter(id=5, key="water_temperature", displayname="Water temperature"),
+      Parameter(id=6, key="air_temperature", displayname="Air Temperature"),
+    ]
+  )
   await session.commit()
 
 
@@ -367,17 +373,8 @@ async def test_list_variables(client, session):
   assert response.status_code == 200
   body = response.json()
   assert [(v["name"], v["legacy_axis"]) for v in body] == [("time", "x"), ("depth", None), ("temperature", None), ("temperature_qual", None)]
-  assert body[0]["parameter"] == {
-    "id": 1,
-    "name": "Time",
-    "cf_name": None,
-    "description": None,
-    "unit": None,
-    "characteristic": None,
-    "name_de": None,
-    "name_fr": None,
-    "name_it": None,
-  }
+  assert body[0]["parameter_id"] == 1
+  assert "parameter" not in body[0]  # only the ID, never the whole parameter
 
 
 async def test_list_variables_of_dataset_without_variables(client, session):

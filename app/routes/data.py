@@ -615,9 +615,9 @@ def etag_matches(if_none_match: str | None, etag: str) -> bool:
 
 
 async def parameter_names(session: SessionDep, variables: Sequence[Variable]) -> list[str | None]:
-  """The name of each variable's parameter, `None` for a variable without one."""
+  """The display name of each variable's parameter, `None` for a variable without one."""
   ids = {variable.parameter_id for variable in variables} - {None}
-  names = dict((await session.exec(select(Parameter.id, Parameter.name).where(col(Parameter.id).in_(ids)))).all()) if ids else {}
+  names = dict((await session.exec(select(Parameter.id, Parameter.displayname).where(col(Parameter.id).in_(ids)))).all()) if ids else {}
   return [names.get(variable.parameter_id) for variable in variables]
 
 

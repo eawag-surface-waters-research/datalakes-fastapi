@@ -31,6 +31,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.database import DATABASE_URL, engine
 from app.models import Collection, License, Organisation, Parameter, Person, Site, SiteType
+from app.schemas.vocabularies import parameter_key
 
 PARAMETERS_FILE = Path(__file__).parent / "seed_data" / "parameters.json"
 
@@ -139,11 +140,16 @@ def convert(old: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, An
     }
     for p in old["persons"]
   ]
-  parameters = [
-    {"id": p["id"], "name": p["name"], "cf_name": p["cfname"], "unit": p["unit"], "characteristic": p["characteristic"]}
-    | {"description": p["description"], "name_de": p["german"], "name_fr": p["french"], "name_it": p["italian"]}
-    for p in one_per_name(old["parameters"])[0]
-  ]
+  parameters, keys = [], set()
+  for p in one_per_name(old["parameters"])[0]:
+    key = parameter_key(p["name"])
+    if key in keys:
+      key = f"{key}_{p['id']}"
+    keys.add(key)
+    parameters.append(
+      {"id": p["id"], "key": key, "displayname": p["name"], "cf_name": p["cfname"], "unit": p["unit"], "characteristic": p["characteristic"]}
+      | {"description": p["description"], "displayname_de": p["german"], "displayname_fr": p["french"], "displayname_it": p["italian"]}
+    )
   new = {
     "site_types": [dict(row) for row in SITE_TYPES],
     "sites": sites,

@@ -1,15 +1,28 @@
+import re
+import unicodedata
+
 from sqlmodel import Field, SQLModel
+
+KEY_PATTERN = r"^[a-z][a-z0-9_]*$"
+
+
+def parameter_key(displayname: str) -> str:
+  """A key for a parameter from its display name: `Brunt–Väisälä frequency` -> `brunt_vaisala_frequency`, `14C of DIC` -> `p_14c_of_dic`."""
+  unaccented = "".join(c for c in unicodedata.normalize("NFKD", displayname) if not unicodedata.combining(c))
+  key = re.sub(r"[^a-z0-9]+", "_", unaccented.lower()).strip("_")
+  return key if re.match(r"[a-z]", key) else f"p_{key}"
 
 
 class ParameterBase(SQLModel):
-  name: str = Field(unique=True)
+  key: str = Field(unique=True, schema_extra={"pattern": KEY_PATTERN, "examples": ["water_temperature"]})
+  displayname: str = Field(unique=True)
   cf_name: str | None = None
   description: str | None = None
   unit: str | None = None
   characteristic: str | None = None
-  name_de: str | None = None
-  name_fr: str | None = None
-  name_it: str | None = None
+  displayname_de: str | None = None
+  displayname_fr: str | None = None
+  displayname_it: str | None = None
 
 
 class OrganisationBase(SQLModel):
