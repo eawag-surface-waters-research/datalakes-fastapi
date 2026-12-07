@@ -16,6 +16,11 @@ def repo_dir(dataset_id: int) -> Path:
   return filesystem_root() / "icechunk" / str(dataset_id)
 
 
+def export_tmp_dir() -> Path:
+  """Where the worker writes an export's zip before uploading it."""
+  return filesystem_root() / "tmp" / "exports"
+
+
 def is_safe_relative_path(path: str) -> bool:
   """
   Whether a path from a source stays inside the folder it's copied into.

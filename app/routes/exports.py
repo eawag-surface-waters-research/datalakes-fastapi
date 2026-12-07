@@ -6,7 +6,7 @@ from fastapi.responses import RedirectResponse
 from app.database import SessionDep
 from app.enums import ExportStatus, JobType
 from app.errors import ApiError, ErrorResponse, not_found
-from app.exports import current_status, select_files
+from app.exports import export_state, select_files
 from app.models import Dataset, Export, Job
 from app.openapi import PUBLIC_TAG
 from app.schemas.exports import ExportEstimate, ExportRead, ExportRequest
@@ -82,7 +82,7 @@ NO_DATA_RESPONSE = {
 
 
 def export_read(export: Export, job: Job | None) -> ExportRead:
-  status = current_status(export)
+  status, error = export_state(export, job)
   ready = status == ExportStatus.ready
   if ready:
     progress: float | None = 1
@@ -92,8 +92,9 @@ def export_read(export: Export, job: Job | None) -> ExportRead:
     progress = None
 
   return ExportRead(
-    **export.model_dump(exclude={"status", "key", "presigned_url"}),
+    **export.model_dump(exclude={"status", "error", "key", "presigned_url"}),
     status=status,
+    error=error,
     progress=progress,
     download_url=f"/exports/{export.id}/download" if ready else None,
   )
@@ -131,7 +132,7 @@ async def estimate_export(request: ExportRequest, session: SessionDep) -> Export
   return ExportEstimate(
     files=len(selection.files),
     size=sum(file.size for file in selection.files),
-    existing=existing.id if existing is not None and current_status(existing) == ExportStatus.ready else None,
+    existing=existing.id if existing is not None and export_state(existing, None)[0] == ExportStatus.ready else None,
   )
 
 
@@ -168,12 +169,14 @@ async def create_export(request: ExportRequest, session: SessionDep, response: R
   """
   selection = await select_files(session, request)
   export = await session.get(Export, selection.export_id)
+  job = await session.get(Job, export.job_id) if export is not None and export.job_id is not None else None
 
-  if export is not None and current_status(export) in (ExportStatus.queued, ExportStatus.running, ExportStatus.ready):
-    job = await session.get(Job, export.job_id) if export.job_id is not None else None
-    if current_status(export) == ExportStatus.ready:
-      response.status_code = 200
-    return export_read(export, job)
+  if export is not None:
+    status, _ = export_state(export, job)
+    if status in (ExportStatus.queued, ExportStatus.running, ExportStatus.ready):
+      if status == ExportStatus.ready:
+        response.status_code = 200
+      return export_read(export, job)
 
   # new, or failed or expired: (re)create it as queued with a new job
   if export is None:
@@ -280,17 +283,18 @@ async def download_export(export_id: str, session: SessionDep):
   **Access:** public.
   """
   export, job = await get_export(session, export_id)
-  status = current_status(export)
+  status, error = export_state(export, job)
 
   if status == ExportStatus.expired:
     raise ApiError(404, "export_expired", f"Export {export_id} has expired. Create it again with POST /exports.")
   if status == ExportStatus.failed:
-    reason = f": {export.error.rstrip('.')}" if export.error else ""
+    reason = f": {error.rstrip('.')}" if error else ""
     raise ApiError(404, "export_failed", f"Export {export_id} failed{reason}. Create it again with POST /exports.")
   if status in (ExportStatus.queued, ExportStatus.running):
     progress = f" ({job.progress * 100:.0f} %)" if job is not None and job.progress is not None else ""
     raise ApiError(409, "export_not_ready", f"Export {export_id} is still {status}{progress}")
-  if export.presigned_url is None:
+  link = export.presigned_url
+  if link is None:
     raise RuntimeError(f"Export {export_id} is ready but has no presigned URL")
 
   dataset = await session.get(Dataset, export.dataset_id, with_for_update=True)
@@ -298,4 +302,4 @@ async def download_export(export_id: str, session: SessionDep):
     dataset.downloads += 1
     await session.commit()
 
-  return RedirectResponse(export.presigned_url, status_code=307)
+  return RedirectResponse(link, status_code=307)

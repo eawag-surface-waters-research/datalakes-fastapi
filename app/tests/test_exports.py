@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlmodel import select
 
-from app.enums import DatasetKind, ExportStatus, FileStatus, JobType
+from app.enums import DatasetKind, ExportStatus, FileStatus, JobStatus, JobType
 from app.exports import export_id
 from app.models import Dataset, Export, File, Job
 from app.schemas.exports import MAX_EXPORT_FILES
@@ -55,8 +55,12 @@ async def files(session, dataset) -> list[File]:
 
 
 async def add_export(session, dataset, status: ExportStatus, **values) -> Export:
-  """An export of the dataset's whole period, in any state, as the worker would leave it."""
-  job = Job(type=JobType.export, dataset_id=dataset.id, progress=values.pop("progress", None))
+  """
+  An export of the dataset's whole period, as the worker would leave it in `status`.
+  Until it's ready, the export stays `queued` and its job has the state: queued, running, or failed with the error.
+  """
+  job_status = {ExportStatus.running: JobStatus.running, ExportStatus.failed: JobStatus.failed}.get(status, JobStatus.queued)
+  job = Job(type=JobType.export, dataset_id=dataset.id, status=job_status, progress=values.pop("progress", None), error=values.pop("error", None))
   session.add(job)
   await session.flush()
   export = Export(
@@ -65,7 +69,7 @@ async def add_export(session, dataset, status: ExportStatus, **values) -> Export
     version=dataset.version,
     start=dataset.time_start,
     end=dataset.time_end,
-    status=status,
+    status=status if status in (ExportStatus.ready, ExportStatus.expired) else ExportStatus.queued,
     job_id=job.id,
     **values,
   )
@@ -299,6 +303,56 @@ async def test_a_ready_export_past_its_expiry_is_shown_as_expired(client, sessio
   export = await add_export(session, dataset, ExportStatus.ready, **ready(expires_in=-timedelta(seconds=1)))
   body = (await client.get(f"/exports/{export.id}")).json()
   assert (body["status"], body["progress"], body["download_url"]) == ("expired", None, None)
+
+
+@pytest.mark.parametrize(
+  "job_status, job_error, error",
+  [
+    (JobStatus.failed, "Dataset 1 changed while the export was queued", "Dataset 1 changed while the export was queued"),
+    (JobStatus.cancelled, None, "The export was cancelled"),
+    (
+      JobStatus.cancelled,
+      "Cancelled after running longer than the job timeout of 600 s",
+      "Cancelled after running longer than the job timeout of 600 s",
+    ),
+  ],
+)
+async def test_an_export_fails_with_its_job(client, session, dataset, files, job_status, job_error, error):
+  export = await add_export(session, dataset, ExportStatus.queued)
+  job = await session.get(Job, export.job_id)
+  job.status, job.error = job_status, job_error
+  await session.commit()
+  body = (await client.get(f"/exports/{export.id}")).json()
+  assert (body["status"], body["error"], body["download_url"]) == ("failed", error, None)
+
+
+async def test_an_export_whose_job_was_requeued_is_queued(client, session, dataset, files):
+  """The worker stopped while running the job, and queued it again."""
+  export = await add_export(session, dataset, ExportStatus.running, progress=0.4)
+  job = await session.get(Job, export.job_id)
+  job.status, job.progress = JobStatus.queued, None
+  await session.commit()
+  assert (await client.get(f"/exports/{export.id}")).json()["status"] == "queued"
+
+
+async def test_an_export_whose_job_was_deleted_failed(client, session, dataset, files):
+  export = await add_export(session, dataset, ExportStatus.queued)
+  await session.delete(await session.get(Job, export.job_id))
+  await session.commit()
+  await session.refresh(export)
+  body = (await client.get(f"/exports/{export.id}")).json()
+  assert (body["status"], body["error"]) == ("failed", "The export's job was deleted")
+
+
+async def test_an_export_whose_job_was_cancelled_is_prepared_again(client, session, dataset, files):
+  export = await add_export(session, dataset, ExportStatus.queued)
+  job = await session.get(Job, export.job_id)
+  job.status = JobStatus.cancelled
+  await session.commit()
+  response = await client.post("/exports", json={"dataset_id": dataset.id})
+  assert response.status_code == 202
+  assert (response.json()["status"], response.json()["error"]) == ("queued", None)
+  assert response.json()["job_id"] != job.id
 
 
 async def test_status_of_an_unknown_export(client):

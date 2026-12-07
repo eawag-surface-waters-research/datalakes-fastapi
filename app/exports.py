@@ -6,9 +6,9 @@ from datetime import UTC, datetime
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.enums import DatasetKind, ExportStatus, FileStatus
+from app.enums import DatasetKind, ExportStatus, FileStatus, JobStatus
 from app.errors import ApiError, not_found
-from app.models import Dataset, Export, File
+from app.models import Dataset, Export, File, Job
 from app.params import parse_time_range
 from app.schemas.exports import ExportRequest
 
@@ -97,13 +97,47 @@ async def _listed_files(session: AsyncSession, dataset_id: int, file_ids: list[i
   return files
 
 
+async def export_files(session: AsyncSession, export: Export) -> list[File]:
+  """The processed files an export holds. Sorted by path."""
+  query = select(File).where(File.dataset_id == export.dataset_id, File.status == FileStatus.ok).order_by(col(File.path))
+  if export.file_ids is not None:
+    query = query.where(col(File.id).in_(export.file_ids))
+  else:
+    query = query.where(col(File.time_end) >= export.start, col(File.time_start) <= export.end)
+  return list((await session.exec(query)).all())
+
+
 def _ids(ids: list[int]) -> str:
   return ", ".join(str(i) for i in ids)
 
 
-def current_status(export: Export, now: datetime | None = None) -> ExportStatus:
-  """The export's status, `expired` once a ready export is past `expires_at`."""
-  now = now or datetime.now(UTC)
-  if export.status == ExportStatus.ready and export.expires_at is not None and export.expires_at <= now:
-    return ExportStatus.expired
-  return export.status
+JOB_TO_EXPORT_STATUS = {
+  JobStatus.queued: ExportStatus.queued,
+  JobStatus.running: ExportStatus.running,
+  JobStatus.failed: ExportStatus.failed,
+  JobStatus.cancelled: ExportStatus.failed,
+  JobStatus.succeeded: ExportStatus.failed,  # the job ended without making the export ready
+}
+
+
+def export_state(export: Export, job: Job | None, now: datetime | None = None) -> tuple[ExportStatus, str | None]:
+  """
+  The export's status and error.
+  The worker only writes `ready` and the cleanup job `expired`.
+  Until then, the export follows its job.
+  A ready export is `expired` once it's past `expires_at`, even before the cleanup job has run.
+  """
+  if export.status == ExportStatus.ready:
+    expired = export.expires_at is not None and export.expires_at <= (now or datetime.now(UTC))
+    return (ExportStatus.expired if expired else ExportStatus.ready), None
+  if export.status in (ExportStatus.expired, ExportStatus.failed):
+    return export.status, export.error
+  if job is None:
+    return ExportStatus.failed, "The export's job was deleted"
+
+  status = JOB_TO_EXPORT_STATUS[job.status]
+  if status != ExportStatus.failed:
+    return status, None
+  if job.status == JobStatus.cancelled:
+    return status, job.error or "The export was cancelled"
+  return status, job.error or "The export job ended without making the export"

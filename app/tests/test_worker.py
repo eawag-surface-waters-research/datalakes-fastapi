@@ -118,7 +118,7 @@ async def test_sync_job_without_dataset_fails(worker_engine, make_worker):
 
 async def test_job_without_handler_fails(worker_engine, make_worker):
   job_id = await queue(worker_engine, JobType.export)
-  await make_worker().run_once()
+  await make_worker(handlers={}).run_once()
   job = await get_job(worker_engine, job_id)
   assert job.status == JobStatus.failed
   assert job.error == "The worker can't run jobs of type export yet"

@@ -1,0 +1,84 @@
+"""
+The export bucket actions through rclone: upload a zip and create a presigned link to it.
+
+The credentials reach rclone through its environment (`RCLONE_CONFIG_EXPORTS_*`).
+"""
+
+import asyncio
+import shutil
+from datetime import timedelta
+from pathlib import Path
+
+from app.export_settings import ExportBucket
+from app.rclone import rclone_env
+
+REMOTE = "exports"  # name of the rclone remote, configured by `bucket_env`
+
+
+class ExportBucketError(Exception):
+  """An rclone command on the export bucket failed."""
+
+
+def bucket_env(bucket: ExportBucket) -> dict[str, str]:
+  """rclone's environment: a remote named `REMOTE` for the bucket."""
+  prefix = f"RCLONE_CONFIG_{REMOTE.upper()}_"
+  env = {
+    **rclone_env(),
+    f"{prefix}TYPE": "s3",
+    f"{prefix}PROVIDER": "Other" if bucket.endpoint else "AWS",
+    f"{prefix}ENV_AUTH": "false",
+    f"{prefix}ACCESS_KEY_ID": bucket.access_key_id,
+    f"{prefix}SECRET_ACCESS_KEY": bucket.secret_access_key,
+    f"{prefix}NO_CHECK_BUCKET": "true",  # the bucket exists. Don't try to create it, which the credentials may not allow
+  }
+  if bucket.endpoint:
+    env[f"{prefix}ENDPOINT"] = bucket.endpoint
+  if bucket.region:
+    env[f"{prefix}REGION"] = bucket.region
+  return env
+
+
+def object_path(bucket: ExportBucket, key: str) -> str:
+  return f"{REMOTE}:{bucket.bucket}/{key}"
+
+
+def command(name: str, *arguments: str) -> list[str]:
+  rclone = shutil.which("rclone")
+  if rclone is None:
+    raise RuntimeError("rclone is not installed")
+
+  return [rclone, name, "--config", "", *arguments]
+
+
+async def run(bucket: ExportBucket, action: str, name: str, *arguments: str) -> str:
+  """Runs an rclone command on the bucket and returns its output."""
+  process = await asyncio.create_subprocess_exec(
+    *command(name, *arguments),
+    stdin=asyncio.subprocess.DEVNULL,
+    stdout=asyncio.subprocess.PIPE,
+    stderr=asyncio.subprocess.PIPE,
+    env=bucket_env(bucket),
+  )
+  try:
+    stdout, stderr = await process.communicate()
+  finally:
+    if process.returncode is None:  # the job was cancelled
+      process.kill()
+      await process.wait()
+
+  if process.returncode != 0:
+    lines = [line.strip() for line in stderr.decode(errors="replace").splitlines() if line.strip()]
+    message = lines[-1] if lines else "rclone failed without a message"
+    raise ExportBucketError(f"Couldn't {action}: {message.replace(bucket.secret_access_key, '***')}")
+
+  return stdout.decode().strip()
+
+
+async def upload(bucket: ExportBucket, path: Path, key: str) -> None:
+  """Uploads a local file to `key` in the bucket, replacing any object there."""
+  await run(bucket, "upload the export", "copyto", str(path), object_path(bucket, key))
+
+
+async def presign(bucket: ExportBucket, key: str, ttl: timedelta) -> str:
+  """A link that downloads the object without credentials, valid for `ttl`."""
+  return await run(bucket, "create the download link", "link", f"--expire={int(ttl.total_seconds())}s", object_path(bucket, key))
