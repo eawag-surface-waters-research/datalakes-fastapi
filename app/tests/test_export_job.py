@@ -17,9 +17,9 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.api import app
 from app.database import get_session
 from app.enums import FileStatus
-from app.export_bucket import run
+from app.export_bucket import run, upload
 from app.export_settings import export_bucket
-from app.models import Dataset, File, Job
+from app.models import Dataset, Export, File, Job
 
 T0 = datetime(2024, 1, 1, tzinfo=UTC)
 SECRET = "test-admin-secret"
@@ -238,3 +238,95 @@ async def test_a_cancelled_export_deletes_its_zip(worker_engine, worker_client, 
   assert export["error"].startswith("Cancelled after running longer than the job timeout")
   assert temporary_files(filesystem) == []
   assert await objects(bucket) == []
+
+
+# --- cleanup ---
+
+
+async def run_cleanup(worker_client, make_worker) -> dict:
+  response = await worker_client.post("/exports/cleanup")
+  assert response.status_code == 202
+  assert (response.json()["type"], response.json()["dataset_id"]) == ("export_cleanup", None)
+  await make_worker().run_once()
+  return (await worker_client.get(f"/jobs/{response.json()['id']}")).json()
+
+
+async def test_cleanup_deletes_expired_exports_and_old_orphans(worker_engine, worker_client, make_worker, bucket, dataset, filesystem, monkeypatch):
+  ds, files = dataset
+  config = export_bucket()
+  orphan = filesystem / "orphan.zip"
+  orphan.write_bytes(b"left by a failed job")
+  await upload(config, orphan, f"{bucket}/old-orphan.zip")
+  uploaded = asyncio.get_running_loop().time()
+
+  expired, _ = await run_export(worker_client, make_worker, dataset_id=ds.id)
+  kept, _ = await run_export(worker_client, make_worker, dataset_id=ds.id, file_ids=[files["L2_202401.nc"].id])
+  expired_link = (await worker_client.get(expired["download_url"])).headers["location"]
+  async with AsyncSession(worker_engine) as session:
+    stored = await session.get(Export, expired["id"])
+    stored.expires_at = datetime.now(UTC) - timedelta(minutes=1)  # type: ignore[union-attr]
+    await session.commit()
+
+  # S3 stores upload times to the second: make the first orphan at least 3 s old and the second one new, with a TTL of 2 s
+  await asyncio.sleep(max(0.0, uploaded + 3.2 - asyncio.get_running_loop().time()))
+  await upload(config, orphan, f"{bucket}/young-orphan.zip")
+  monkeypatch.setenv("EXPORT_TTL", "2")
+
+  job = await run_cleanup(worker_client, make_worker)
+
+  assert job["status"] == "succeeded", job["error"]
+  assert job["result"] == {"expired": 1, "orphans_deleted": 1}
+  assert sorted(await objects(bucket)) == sorted([f"{kept['id']}.zip", "young-orphan.zip"])
+
+  assert (await worker_client.get(f"/exports/{expired['id']}")).json()["status"] == "expired"
+  assert (await worker_client.get(expired["download_url"])).json()["code"] == "export_expired"
+  async with httpx.AsyncClient() as anonymous:
+    assert (await anonymous.get(expired_link)).status_code == 404  # the link still has a valid signature, but the zip is gone
+  async with AsyncSession(worker_engine) as session:
+    stored = await session.get(Export, expired["id"])
+    assert (stored.status, stored.key, stored.presigned_url) == ("expired", None, None)  # type: ignore[union-attr]
+
+  zip_file = await download(worker_client, kept)  # the unexpired export still works
+  assert zip_file.namelist() == ["L2_202401.nc"]
+
+
+async def test_an_expired_export_can_be_created_again(worker_engine, worker_client, make_worker, bucket, dataset):
+  ds, _ = dataset
+  export, _ = await run_export(worker_client, make_worker, dataset_id=ds.id)
+  async with AsyncSession(worker_engine) as session:
+    stored = await session.get(Export, export["id"])
+    stored.expires_at = datetime.now(UTC) - timedelta(minutes=1)  # type: ignore[union-attr]
+    await session.commit()
+  await run_cleanup(worker_client, make_worker)
+
+  again, job = await run_export(worker_client, make_worker, dataset_id=ds.id)
+  assert job["status"] == "succeeded", job["error"]
+  assert (again["id"], again["status"]) == (export["id"], "ready")
+  assert await objects(bucket) == [f"{export['id']}.zip"]
+
+
+async def test_cleanup_with_nothing_to_do(worker_client, make_worker, bucket):
+  job = await run_cleanup(worker_client, make_worker)
+  assert job["status"] == "succeeded", job["error"]
+  assert job["result"] == {"expired": 0, "orphans_deleted": 0}
+
+
+async def test_each_cleanup_request_queues_a_job(worker_client):
+  first = (await worker_client.post("/exports/cleanup")).json()
+  second = (await worker_client.post("/exports/cleanup")).json()
+  assert first["id"] != second["id"]
+  assert first["status"] == second["status"] == "queued"
+
+
+async def test_cleanup_without_a_configured_bucket_fails(worker_client, make_worker, monkeypatch):
+  for name in ["EXPORT_S3_BUCKET", "EXPORT_S3_ACCESS_KEY_ID", "EXPORT_S3_SECRET_ACCESS_KEY"]:
+    monkeypatch.delenv(name, raising=False)
+  job = await run_cleanup(worker_client, make_worker)
+  assert job["status"] == "failed"
+  assert job["error"].startswith("The export bucket isn't configured")
+
+
+async def test_cleanup_is_not_in_the_public_spec(worker_client):
+  assert "/exports/cleanup" not in (await worker_client.get("/openapi.json")).json()["paths"]
+  admin = (await worker_client.get("/admin/openapi.json")).json()["paths"]
+  assert admin["/exports/cleanup"]["post"]["tags"] == ["Maintenance"]

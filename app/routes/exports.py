@@ -9,9 +9,12 @@ from app.errors import ApiError, ErrorResponse, not_found
 from app.exports import export_state, select_files
 from app.models import Dataset, Export, Job
 from app.openapi import PUBLIC_TAG
+from app.schemas import JobRead
 from app.schemas.exports import ExportEstimate, ExportRead, ExportRequest
+from app.worker.queue import enqueue
 
 router = APIRouter(prefix="/exports", tags=["Exports", PUBLIC_TAG])
+maintenance_router = APIRouter(prefix="/exports", tags=["Maintenance"])
 
 EXPORT_ID_EXAMPLE = "9f2c4e7a1b3d5f60"
 QUEUED_EXPORT_EXAMPLE = {
@@ -303,3 +306,35 @@ async def download_export(export_id: str, session: SessionDep):
     await session.commit()
 
   return RedirectResponse(link, status_code=307)
+
+
+CLEANUP_JOB_EXAMPLE = {
+  "id": 6230,
+  "dataset_id": None,
+  "type": "export_cleanup",
+  "status": "queued",
+  "progress": None,
+  "error": None,
+  "log": "",
+  "result": None,
+  "created_at": "2024-11-02T12:00:00Z",
+  "started_at": None,
+  "finished_at": None,
+}
+
+
+@maintenance_router.post(
+  "/cleanup",
+  response_model=JobRead,
+  status_code=202,
+  summary="Delete expired exports",
+  responses={202: {"description": "The cleanup job.", "content": {"application/json": {"example": CLEANUP_JOB_EXAMPLE}}}},
+)
+async def clean_up_exports(session: SessionDep):
+  """
+  Queues an `export_cleanup` job which deletes the zip files of exports that are past their `expires_at` from the bucket and marks the exports `expired`.
+  It also deletes zip files older than 2 hours that no ready export points to, e.g. left by a failed job.
+
+  **Access:** owner.
+  """
+  return await enqueue(session, JobType.export_cleanup)

@@ -103,6 +103,7 @@ app.include_router(files.router)
 app.include_router(data.router)
 app.include_router(profiles.router)
 app.include_router(exports.router)
+app.include_router(exports.maintenance_router)
 
 setup_openapi(app)  # after the routers, so both specs see every route
 

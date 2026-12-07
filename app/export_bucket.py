@@ -1,12 +1,15 @@
 """
-The export bucket actions through rclone: upload a zip and create a presigned link to it.
+The export bucket actions through rclone: upload a zip, create a presigned link to it, list and delete zips.
 
 The credentials reach rclone through its environment (`RCLONE_CONFIG_EXPORTS_*`).
 """
 
 import asyncio
+import json
 import shutil
-from datetime import timedelta
+import tempfile
+from collections.abc import Iterable
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from app.export_settings import ExportBucket
@@ -82,3 +85,32 @@ async def upload(bucket: ExportBucket, path: Path, key: str) -> None:
 async def presign(bucket: ExportBucket, key: str, ttl: timedelta) -> str:
   """A link that downloads the object without credentials, valid for `ttl`."""
   return await run(bucket, "create the download link", "link", f"--expire={int(ttl.total_seconds())}s", object_path(bucket, key))
+
+
+async def list_objects(bucket: ExportBucket) -> dict[str, datetime]:
+  """Every object under the prefix, by key, with the time it was uploaded."""
+  folder = f"{bucket.prefix}/" if bucket.prefix else ""
+  output = await run(
+    bucket,
+    "list the exports",
+    "lsjson",
+    "--recursive",
+    "--files-only",
+    "--no-mimetype",
+    "--use-server-modtime",  # when the object was uploaded, not the zip file's time
+    f"{REMOTE}:{bucket.bucket}/{folder}",
+  )
+  return {folder + item["Path"]: datetime.fromisoformat(item["ModTime"]) for item in json.loads(output or "[]")}
+
+
+async def delete(bucket: ExportBucket, keys: Iterable[str]) -> None:
+  """Deletes the objects with these keys. Keys without an object are skipped."""
+  keys = list(keys)
+  if not keys:
+    return
+
+  with tempfile.NamedTemporaryFile("w", suffix=".txt", encoding="utf-8") as keys_file:
+    keys_file.write("".join(f"{key}\n" for key in keys))
+    keys_file.flush()
+    # `--no-traverse`: only look at the listed keys, without listing the bucket
+    await run(bucket, "delete the exports", "delete", "--files-from-raw", keys_file.name, "--no-traverse", f"{REMOTE}:{bucket.bucket}")
