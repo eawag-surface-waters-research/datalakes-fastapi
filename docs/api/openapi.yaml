@@ -3122,7 +3122,7 @@ paths:
                 ready:
                   $ref: "#/components/examples/ReadyExport"
         "202":
-          description: The export is being prepared. Poll its `url`.
+          description: The export is being prepared. Poll `GET /exports/{export_id}` with its `id`.
           content:
             application/json:
               schema:
@@ -5418,7 +5418,6 @@ components:
           description: IDs of the files to export. Instead of `start` and `end`. The order doesn't matter.
           minItems: 1
           maxItems: 10000
-          uniqueItems: true
           items:
             type: integer
           examples: [[88117, 88118]]
@@ -5445,7 +5444,7 @@ components:
     Export:
       type: object
       description: A zip of a dataset's original files for a period, prepared in the background.
-      required: [id, dataset_id, version, start, end, file_ids, status, progress, file_count, size, error, job_id, created_at, ready_at, expires_at, download_url, url]
+      required: [id, dataset_id, version, start, end, file_ids, status, progress, file_count, size, error, job_id, created_at, ready_at, expires_at, download_url]
       properties:
         id:
           type: string
@@ -5500,10 +5499,6 @@ components:
           type: [string, "null"]
           format: uri-reference
           description: Where to download the file, once it's ready. Redirects to a temporary link in S3.
-        url:
-          type: string
-          format: uri-reference
-          description: Poll this URL to follow the export.
 
     # -------------------------------------------------------------------------
     # Maintenance
@@ -6601,7 +6596,6 @@ components:
         ready_at: null
         expires_at: null
         download_url: null
-        url: /exports/9f2c4e7a1b3d5f60
 
     ReadyExport:
       summary: A ready export
@@ -6622,4 +6616,3 @@ components:
         ready_at: "2024-11-02T10:01:12Z"
         expires_at: "2024-11-02T12:01:12Z"
         download_url: /exports/9f2c4e7a1b3d5f60/download
-        url: /exports/9f2c4e7a1b3d5f60
