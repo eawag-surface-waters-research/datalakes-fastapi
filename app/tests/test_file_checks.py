@@ -8,13 +8,16 @@ import xarray as xr
 from app.enums import VariableRole
 from app.file_checks import ProblemCode, check_file
 from app.models import Variable
+from app.tests import TEST_PARAMETER_ID
 
 UNIX_UNITS = "seconds since 1970-01-01 00:00:00"
 TIMES = np.array([1_700_000_000, 1_700_000_600, 1_700_001_200], dtype="float64")
 
 
 def variable(name: str, role=VariableRole.data, dimensions=("time",), unit: str | None = None, source_name: str | None = None) -> Variable:
-  return Variable(dataset_id=1, key=name, source_name=source_name or name, role=role, dimensions=list(dimensions), unit=unit)
+  return Variable(
+    parameter_id=TEST_PARAMETER_ID, dataset_id=1, key=name, source_name=source_name or name, role=role, dimensions=list(dimensions), unit=unit
+  )
 
 
 VARIABLES = [

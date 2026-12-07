@@ -15,6 +15,7 @@ from app.file_reading import read_file
 from app.inspection import utc_datetime
 from app.models import Dataset, File, Parameter, Variable
 from app.repos import BRANCH, open_or_create_repo
+from app.tests import TEST_PARAMETER_ID
 
 UNIX_UNITS = "seconds since 1970-01-01 00:00:00"
 DEC_31 = 1_703_980_800  # 2023-12-31 00:00:00 UTC
@@ -61,6 +62,7 @@ async def add_dataset(session, **values) -> Dataset:
 async def add_variable(
   session, dataset: Dataset, key: str, source_name: str, role: VariableRole, dimensions: list[str] | None = None, **values
 ) -> Variable:
+  values.setdefault("parameter_id", TEST_PARAMETER_ID)
   variable = Variable(dataset_id=dataset.id, key=key, source_name=source_name, role=role, dimensions=dimensions or ["time"], **values)
   session.add(variable)
   await session.commit()
@@ -174,8 +176,8 @@ async def test_whole_dataset_by_default(client, time_series):
   assert body["coordinates"] == {"time": {"unit": "UTC", "dimensions": ["time"], "values": [iso(time) for time in times]}}
   assert {name: {key: value for key, value in variable.items() if key != "values"} for name, variable in body["variables"].items()} == {
     "temperature": {"parameter": "Air temperature", "unit": "degC", "dimensions": ["time"], "flag_for": None},
-    "wind_speed": {"parameter": None, "unit": "m s-1", "dimensions": ["time"], "flag_for": None},
-    "temperature_qual": {"parameter": None, "unit": None, "dimensions": ["time"], "flag_for": "temperature"},
+    "wind_speed": {"parameter": "Test parameter", "unit": "m s-1", "dimensions": ["time"], "flag_for": None},
+    "temperature_qual": {"parameter": "Test parameter", "unit": None, "dimensions": ["time"], "flag_for": "temperature"},
   }
   assert body["variables"]["temperature"]["values"] == nulls(time_series.source.temp.values)
   assert {key: value for key, value in body.items() if key not in ["coordinates", "variables"]} == {

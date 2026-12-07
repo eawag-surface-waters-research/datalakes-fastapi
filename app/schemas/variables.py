@@ -10,6 +10,11 @@ from app.errors import invalid
 from app.schemas.vocabularies import KEY_PATTERN
 from app.sql import enum_type
 
+KEY_DEFAULT_DESCRIPTION = (
+  "Identifies the variable in the API Unique in the dataset. "
+  "Leave it out to use the key of the variable's parameter. A variable whose parameter's key is taken by another variable of the dataset "
+  "needs its own, e.g. `air_temperature_7m` and `air_temperature_10m`."
+)
 DETAIL_DESCRIPTION = "Tells apart variables of the same parameter, e.g. `at 2m` and `at 4m` for two air temperatures."
 
 
@@ -28,7 +33,7 @@ class VariableCommon(SQLModel):
 
 
 class VariableBase(VariableCommon):
-  parameter_id: int | None = Field(default=None, foreign_key="parameters.id", index=True)
+  parameter_id: int = Field(foreign_key="parameters.id", index=True)
 
 
 LEGACY_AXIS_PATTERN = r"^[Mxyz][0-9]*$"
@@ -44,6 +49,9 @@ class VariableCreate(VariableBase):
   A new variable. Unknown fields are ignored.
   """
 
+  key: str | None = Field(  # type: ignore[assignment]
+    default=None, schema_extra={"pattern": KEY_PATTERN, "examples": ["temperature"]}, description=KEY_DEFAULT_DESCRIPTION
+  )
   legacy_axis: str | None = Field(default=None, schema_extra={"pattern": LEGACY_AXIS_PATTERN, "examples": ["z"]}, description=LEGACY_AXIS_DESCRIPTION)
 
 
@@ -73,7 +81,7 @@ class VariableUpdate(SQLModel):
       raise invalid("legacy_axis can't be changed: it can only be set when the variable is added")
     return data
 
-  @field_validator("key", "source_name", "role", "dimensions")
+  @field_validator("key", "source_name", "role", "parameter_id", "dimensions")
   @classmethod
   def not_null(cls, value: Any) -> Any:
     # only runs for fields that were sent, so a missing `key` is fine but `"key": null` isn't

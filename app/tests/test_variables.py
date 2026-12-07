@@ -5,9 +5,10 @@ from sqlmodel import col, select
 
 from app.enums import DatasetKind, JobStatus, JobType
 from app.models import Dataset, Issue, Job, Parameter, Variable
+from app.tests import TEST_PARAMETER_ID
 
 TIME = {"key": "time", "source_name": "time", "role": "time", "dimensions": ["time"], "parameter_id": 1}
-DEPTH = {"key": "depth", "source_name": "depth", "role": "coordinate", "dimensions": ["depth"], "unit": "m"}
+DEPTH = {"key": "depth", "source_name": "depth", "role": "coordinate", "dimensions": ["depth"], "unit": "m", "parameter_id": 2}
 TEMPERATURE = {
   "key": "temperature",
   "source_name": "temp",
@@ -22,6 +23,7 @@ TEMPERATURE_FLAG = {
   "source_name": "temp_qual",
   "role": "flag",
   "dimensions": ["time", "depth"],
+  "parameter_id": 27,
   "flag_for": "temperature",
 }
 THERMISTOR_CHAIN = [TIME, DEPTH, TEMPERATURE, TEMPERATURE_FLAG]
@@ -32,8 +34,10 @@ async def vocabularies(session):
   session.add_all(
     [
       Parameter(id=1, key="time", displayname="Time"),
+      Parameter(id=2, key="depth", displayname="Depth"),
       Parameter(id=5, key="water_temperature", displayname="Water temperature"),
       Parameter(id=6, key="air_temperature", displayname="Air Temperature"),
+      Parameter(id=27, key="binary_error_mask", displayname="Binary Error Mask"),
     ]
   )
   await session.commit()
@@ -144,7 +148,7 @@ async def test_set_variables_replaces_the_stored_ones(client, session):
   time, _depth, temperature = await add_variables(
     session, dataset.id, with_fields(TIME, legacy_axis="x"), with_fields(DEPTH, legacy_axis="y"), with_fields(TEMPERATURE, legacy_axis="z")
   )
-  oxygen = {"key": "oxygen", "source_name": "do", "role": "data", "dimensions": ["time"], "unit": "mg/L"}
+  oxygen = {"key": "oxygen", "source_name": "do", "role": "data", "dimensions": ["time"], "unit": "mg/L", "parameter_id": TEST_PARAMETER_ID}
   response = await client.put(f"/datasets/{dataset.id}/variables", json=[TIME, with_fields(TEMPERATURE, dimensions=["time"], unit="K"), oxygen])
   assert response.status_code == 200
   body = {v["key"]: v for v in response.json()}
@@ -262,6 +266,52 @@ async def test_set_variables_with_unknown_reference(client, session):
   assert await stored_variables(session, dataset.id) == []
 
 
+def without_key(variable: dict) -> dict:
+  return {field: value for field, value in variable.items() if field != "key"}
+
+
+AIR_TEMPERATURE_7M = {"source_name": "at7", "role": "data", "dimensions": ["time"], "unit": "degC", "parameter_id": 6, "detail": "at 7m"}
+AIR_TEMPERATURE_10M = {**AIR_TEMPERATURE_7M, "source_name": "at10", "detail": "at 10m"}
+
+
+async def test_set_variables_without_keys_use_their_parameters_keys(client, session):
+  dataset = await add_dataset(session)
+  response = await client.put(f"/datasets/{dataset.id}/variables", json=[without_key(TIME), AIR_TEMPERATURE_7M])
+  assert response.status_code == 200, response.json()
+  assert [v["key"] for v in response.json()] == ["time", "air_temperature"]
+
+
+async def test_set_variables_with_a_parameter_twice_need_their_own_keys(client, session):
+  dataset = await add_dataset(session)
+  response = await client.put(f"/datasets/{dataset.id}/variables", json=[TIME, AIR_TEMPERATURE_7M, AIR_TEMPERATURE_10M])
+  assert response.status_code == 422
+  assert response.json() == {
+    "detail": "Variable key 'air_temperature' is used more than once: it's the key of their parameter, so give these variables their own key: at7, at10",
+    "code": "validation_error",
+  }
+
+  # one of them can still use the parameter's key
+  response = await client.put(
+    f"/datasets/{dataset.id}/variables", json=[TIME, AIR_TEMPERATURE_7M, {**AIR_TEMPERATURE_10M, "key": "air_temperature_10m"}]
+  )
+  assert response.status_code == 200, response.json()
+  assert [v["key"] for v in response.json()] == ["time", "air_temperature", "air_temperature_10m"]
+
+
+async def test_set_variables_without_parameter(client, session):
+  dataset = await add_dataset(session)
+  response = await client.put(f"/datasets/{dataset.id}/variables", json=[TIME, {**DEPTH, "parameter_id": None}])
+  assert response.status_code == 422
+  assert response.json() == {"detail": "1.parameter_id: Input should be a valid integer", "code": "validation_error"}
+
+
+async def test_set_variables_without_key_with_unknown_parameter(client, session):
+  dataset = await add_dataset(session)
+  response = await client.put(f"/datasets/{dataset.id}/variables", json=[TIME, {**AIR_TEMPERATURE_7M, "parameter_id": 999}])
+  assert response.status_code == 422
+  assert response.json() == {"detail": "Parameter 999 not found", "code": "unknown_reference"}
+
+
 # ---------------------------------------------------------------------------
 # POST /datasets/{dataset_id}/variables
 # ---------------------------------------------------------------------------
@@ -281,7 +331,7 @@ async def test_add_variables_one_by_one(client, session):
     "role": "flag",
     "dimensions": ["time", "depth"],
     "unit": None,
-    "parameter_id": None,
+    "parameter_id": 27,
     "detail": None,
     "flag_for": "temperature",
     "description": None,
@@ -357,6 +407,33 @@ async def test_add_variable_with_invalid_key(client, session):
   response = await client.post(f"/datasets/{dataset.id}/variables", json=with_fields(TIME, key="2nd_time"))
   assert response.status_code == 422
   assert response.json() == {"detail": "key: String should match pattern '^[a-z][a-z0-9_]*$'", "code": "validation_error"}
+
+
+async def test_add_variable_without_key_uses_its_parameters_key(client, session):
+  dataset = await add_dataset(session)
+  await add_variables(session, dataset.id, TIME)
+  response = await client.post(f"/datasets/{dataset.id}/variables", json=AIR_TEMPERATURE_7M)
+  assert response.status_code == 201, response.json()
+  assert response.json()["key"] == "air_temperature"
+
+
+async def test_add_variable_whose_parameters_key_is_taken(client, session):
+  dataset = await add_dataset(session)
+  await add_variables(session, dataset.id, TIME, {**AIR_TEMPERATURE_7M, "key": "air_temperature"})
+  response = await client.post(f"/datasets/{dataset.id}/variables", json=AIR_TEMPERATURE_10M)
+  assert response.status_code == 409
+  assert response.json() == {
+    "detail": f"Dataset {dataset.id} already has a variable with key air_temperature: it's the key of the variable's parameter, "
+    "so give the variable its own key",
+    "code": "already_exists",
+  }
+
+
+async def test_add_variable_without_parameter(client, session):
+  dataset = await add_dataset(session)
+  response = await client.post(f"/datasets/{dataset.id}/variables", json={field: value for field, value in TIME.items() if field != "parameter_id"})
+  assert response.status_code == 422
+  assert response.json() == {"detail": "parameter_id: Field required", "code": "validation_error"}
 
 
 # ---------------------------------------------------------------------------
@@ -560,3 +637,11 @@ async def test_update_variable_while_a_job_is_in_progress(client, session):
   response = await client.patch(f"/datasets/{dataset.id}/variables/{time.id}", json={"unit": "s"})
   assert response.status_code == 409
   assert response.json() == {"detail": f"Dataset {dataset.id} already has a job running (job {job.id})", "code": "job_in_progress"}
+
+
+async def test_update_variable_cant_clear_its_parameter(client, session):
+  dataset = await add_dataset(session)
+  _time, temperature = await add_variables(session, dataset.id, TIME, with_fields(TEMPERATURE, dimensions=["time"]))
+  response = await client.patch(f"/datasets/{dataset.id}/variables/{temperature.id}", json={"parameter_id": None})
+  assert response.status_code == 422
+  assert response.json() == {"detail": "parameter_id: Can't be null", "code": "validation_error"}

@@ -7,6 +7,7 @@ import xarray as xr
 
 from app.enums import DatasetKind, DatasetStatus, JobStatus, JobType, SourceBackend, VariableRole
 from app.models import Dataset, File, Job, Parameter, Source, Variable
+from app.tests import TEST_PARAMETER_ID
 
 T0 = datetime(2024, 9, 1, tzinfo=UTC)
 FILE = "2024/L2_ThermistorChain_202406.nc"
@@ -111,7 +112,9 @@ async def test_inspect_learns_from_published_datasets(client, session, filesyste
   await session.commit()
   for _ in range(5):
     other = await add_dataset(session, with_source=False, status=DatasetStatus.published)
-    session.add(Variable(dataset_id=other.id, key="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
+    session.add(
+      Variable(parameter_id=TEST_PARAMETER_ID, dataset_id=other.id, key="time", source_name="time", role=VariableRole.time, dimensions=["time"])
+    )
     session.add(Variable(dataset_id=other.id, key="temp", source_name="temp", role=VariableRole.data, dimensions=["time"], parameter_id=68))
     await session.commit()
   dataset = await add_dataset(session)

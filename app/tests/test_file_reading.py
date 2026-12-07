@@ -8,6 +8,7 @@ import xarray as xr
 from app.enums import FeatureType, VariableRole
 from app.file_reading import SAMPLE_DIM, DataError, axis_variable, cast_depth_variable, decode_values, depth_variable, read_cast, read_file
 from app.schemas.variables import VariableBase, VariableCommon
+from app.tests import TEST_PARAMETER_ID
 
 UNIX_UNITS = "seconds since 1970-01-01 00:00:00"
 NEW_YEAR_2024 = 1_704_067_200  # 2024-01-01 00:00:00 UTC
@@ -343,7 +344,7 @@ def test_cast_without_a_full_location_has_none(tmp_path):
 
 def test_cast_variable_on_another_dimension_fails(tmp_path):
   path = cast_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024, NEW_YEAR_2024 + 1], [0.5, 1.0], [1.0, 2.0], spectrum=("band", [1.0, 2.0, 3.0]))
-  spectrum = VariableBase(key="spectrum", source_name="spectrum", role=VariableRole.data, dimensions=["time"])
+  spectrum = VariableBase(parameter_id=TEST_PARAMETER_ID, key="spectrum", source_name="spectrum", role=VariableRole.data, dimensions=["time"])
   with pytest.raises(DataError, match=r"variable 'spectrum' has dimensions \(band\), a profile needs \(time\)"):
     read_cast(path, [*CAST_VARIABLES, spectrum])
 

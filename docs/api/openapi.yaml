@@ -562,7 +562,9 @@ paths:
         - each `key` is used once, and so is each `legacy_axis`,
         - each of the `dimensions` names a `time` or `coordinate` variable of the list (a coordinate can name itself),
         - a `flag` variable names a `data` variable of the list in `flag_for`, and has the same `dimensions` as it,
-        - `parameter_id` exists in the `parameters` vocabulary.
+        - each variable has a `parameter_id` that exists in the `parameters` vocabulary.
+
+        `key` identifies the variable, e.g. in `?variables=temperature`. Leave it out to use the key of the variable's parameter. A variable whose parameter's key is taken by another variable of the dataset needs its own, e.g. `air_temperature_7m` and `air_temperature_10m` for two air temperatures.
 
         Variables are matched to the stored ones by `key`. A stored variable with the same key is updated and keeps its `id`, a new key adds a variable, and a stored variable whose key isn't in the list is removed. An empty list removes all variables.
 
@@ -640,6 +642,11 @@ paths:
                   value:
                     detail: Variable key 'temperature' is used more than once
                     code: validation_error
+                duplicate_parameter_key:
+                  summary: Two variables without a key have the same parameter
+                  value:
+                    detail: "Variable key 'air_temperature' is used more than once: it's the key of their parameter, so give these variables their own key: at7, at10"
+                    code: validation_error
                 duplicate_legacy_axis:
                   summary: Two variables have the same legacy_axis
                   value:
@@ -671,6 +678,8 @@ paths:
         - `role`: `time` or `coordinate` for the axes the data runs along, `data` for measured values, `flag` for quality flags.
         - `dimensions`: the keys of the `time` and `coordinate` variables it runs along, in the order of the data. They must exist already, except that a coordinate can name itself: `depth` has `["depth"]`. So add the time and coordinates first.
         - `flag_for`: for a `flag` variable, the key of an existing `data` variable it flags. The flag has the same `dimensions` as that variable. Other roles have no `flag_for`.
+
+        `key` identifies the variable, e.g. in `?variables=temperature`. Leave it out to use the key of the variable's parameter. A variable whose parameter's key is taken by another variable of the dataset needs its own, e.g. `air_temperature_7m` and `air_temperature_10m` for two air temperatures.
 
         `legacy_axis` is the variable's axis in the old system (e.g. `z1`), so that old links keep working. It's optional and unique within the dataset, and can't be changed once the variable exists.
 
@@ -741,6 +750,11 @@ paths:
                   value:
                     detail: Dataset 123 already has a variable with key temperature
                     code: already_exists
+                parameter_key_taken:
+                  summary: The variable has no key, and its parameter's key is taken
+                  value:
+                    detail: "Dataset 123 already has a variable with key air_temperature: it's the key of the variable's parameter, so give the variable its own key"
+                    code: already_exists
                 legacy_axis_taken:
                   summary: The legacy_axis is taken
                   value:
@@ -783,7 +797,7 @@ paths:
       operationId: updateVariable
       summary: Update a variable
       description: |
-        Only the fields sent are changed, and `null` clears a field. `key`, `source_name`, `role` and `dimensions` can't be `null`. Increases the dataset's `version` if anything changed.
+        Only the fields sent are changed, and `null` clears a field. `key`, `source_name`, `role`, `parameter_id` and `dimensions` can't be `null`. Increases the dataset's `version` if anything changed.
 
         Changing a coordinate's key also changes it in the `dimensions` of the variables that use it (and in its own, unless `dimensions` is sent). Changing a data variable's key also changes it in the `flag_for` of its flag variables.
 
@@ -4501,8 +4515,8 @@ components:
         - type: object
           properties:
             parameter_id:
-              type: [integer, "null"]
-              description: What the variable measures, from the `parameters` vocabulary.
+              type: integer
+              description: What the variable measures, from the `parameters` vocabulary. Every variable has one, flags too (e.g. Binary Error Mask).
               examples: [5]
 
     LegacyAxis:
@@ -4518,13 +4532,18 @@ components:
       allOf:
         - $ref: "#/components/schemas/VariableBase"
         - type: object
-          required: [key, source_name, role, dimensions]
+          required: [source_name, role, dimensions, parameter_id]
           properties:
+            key:
+              type: string
+              pattern: "^[a-z][a-z0-9_]*$"
+              description: Identifies the variable in the API, e.g. in `?variables=temperature`. Unique in the dataset. Leave it out to use the key of the variable's parameter. A variable whose parameter's key is taken by another variable of the dataset needs its own, e.g. `air_temperature_7m` and `air_temperature_10m`.
+              examples: [temperature]
             legacy_axis:
               $ref: "#/components/schemas/LegacyAxis"
 
     VariableUpdate:
-      description: Changes to a variable. Only the fields sent are changed, and `null` clears a field. `key`, `source_name`, `role` and `dimensions` can't be `null`. Other fields, such as `legacy_axis`, are rejected.
+      description: Changes to a variable. Only the fields sent are changed, and `null` clears a field. `key`, `source_name`, `role`, `parameter_id` and `dimensions` can't be `null`. Other fields, such as `legacy_axis`, are rejected.
       allOf:
         - $ref: "#/components/schemas/VariableBase"
 
@@ -5069,8 +5088,8 @@ components:
       required: [parameter, unit, dimensions, values]
       properties:
         parameter:
-          type: [string, "null"]
-          description: Name of the parameter the variable measures.
+          type: string
+          description: Display name of the parameter the variable measures.
           examples: [Water temperature]
         unit:
           type: [string, "null"]
@@ -5174,7 +5193,7 @@ components:
       required: [parameter, unit, time, coordinates, values]
       properties:
         parameter:
-          type: [string, "null"]
+          type: string
         unit:
           type: [string, "null"]
         time:

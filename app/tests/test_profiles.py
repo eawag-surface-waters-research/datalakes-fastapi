@@ -17,6 +17,7 @@ from app.models import Dataset, File, Parameter, Variable
 from app.reading import select_casts
 from app.repos import BRANCH, open_or_create_repo
 from app.schemas.variables import VariableBase
+from app.tests import TEST_PARAMETER_ID
 from app.tests.test_file_reading import CAST_DEPTH, CAST_VARIABLES, cast_netcdf
 
 # the casts of the fixture: (time, depths, location)
@@ -27,7 +28,9 @@ CASTS = [
   (datetime(2024, 7, 9, 8, 50, 30, tzinfo=UTC), [0.5, 3.0], {"latitude": 46.5, "longitude": 6.6}),
 ]
 TIMES = ["2024-05-14T08:32:00Z", "2024-06-11T09:05:00Z", "2024-06-11T21:05:00Z", "2024-07-09T08:50:30Z"]
-QUALITY = VariableBase(key="temperature_qual", source_name="Temp_qual", role=VariableRole.flag, dimensions=["time"], flag_for="temperature")
+QUALITY = VariableBase(
+  parameter_id=TEST_PARAMETER_ID, key="temperature_qual", source_name="Temp_qual", role=VariableRole.flag, dimensions=["time"], flag_for="temperature"
+)
 VARIABLES = [*CAST_VARIABLES, QUALITY]
 
 
@@ -90,7 +93,7 @@ async def casts(session, filesystem, tmp_path) -> Dataset:
   session.add(depth)
   await session.flush()
   for variable in VARIABLES:
-    parameter_id = depth.id if variable is CAST_DEPTH else None
+    parameter_id = depth.id if variable is CAST_DEPTH else TEST_PARAMETER_ID
     session.add(Variable(dataset_id=dataset.id, **variable.model_dump(exclude={"parameter_id"}), parameter_id=parameter_id))
   await session.commit()
   return dataset
@@ -365,7 +368,13 @@ async def test_latest_cast_without_a_selection(client, casts):
     "depth": {"unit": "m", "dimensions": ["obs"], "values": [0.5, 3.0]},
     "pressure": {"unit": "dbar", "dimensions": ["obs"], "values": [0.5 * 1.01, 3.0 * 1.01]},
   }
-  assert body["variables"]["temperature"] == {"parameter": None, "unit": "degC", "dimensions": ["obs"], "flag_for": None, "values": [10.0, 5.0]}
+  assert body["variables"]["temperature"] == {
+    "parameter": "Test parameter",
+    "unit": "degC",
+    "dimensions": ["obs"],
+    "flag_for": None,
+    "values": [10.0, 5.0],
+  }
   assert body["variables"]["temperature_qual"]["flag_for"] == "temperature"
 
 

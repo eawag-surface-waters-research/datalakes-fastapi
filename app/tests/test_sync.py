@@ -4,6 +4,7 @@ import pytest
 
 from app.enums import DatasetKind, JobStatus, JobType, SourceBackend, VariableRole
 from app.models import Dataset, Job, Source, Variable
+from app.tests import TEST_PARAMETER_ID
 
 
 async def add_dataset(session, kind=DatasetKind.data, with_source=True) -> Dataset:
@@ -18,7 +19,9 @@ async def add_dataset(session, kind=DatasetKind.data, with_source=True) -> Datas
 
 
 async def add_variable(session, dataset_id) -> Variable:
-  variable = Variable(dataset_id=dataset_id, key="temperature", source_name="temp", role=VariableRole.data, dimensions=["time"])
+  variable = Variable(
+    parameter_id=TEST_PARAMETER_ID, dataset_id=dataset_id, key="temperature", source_name="temp", role=VariableRole.data, dimensions=["time"]
+  )
   session.add(variable)
   await session.commit()
   await session.refresh(variable)

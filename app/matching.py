@@ -155,7 +155,6 @@ async def parameter_history(session: AsyncSession, dataset_id: int, source_names
     .where(
       Dataset.status == DatasetStatus.published,
       Variable.dataset_id != dataset_id,
-      col(Variable.parameter_id).is_not(None),
       name.in_({source_name.lower() for source_name in source_names}),
     )
     .group_by(name, col(Variable.parameter_id))
@@ -163,7 +162,6 @@ async def parameter_history(session: AsyncSession, dataset_id: int, source_names
 
   history: History = {}
   for source_name, parameter_id, datasets in (await session.exec(query)).all():
-    assert parameter_id is not None  # to satisfy mypy, because the query already filters out None
     history.setdefault(source_name, {})[parameter_id] = datasets
   return history
 

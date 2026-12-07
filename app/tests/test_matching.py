@@ -7,6 +7,7 @@ from app.enums import DatasetKind, DatasetStatus, VariableRole
 from app.matching import History, guess_parameters, parameter_history
 from app.models import Dataset, Parameter, Variable
 from app.schemas.inspect import InspectedVariable, InspectResult, SampleSummary
+from app.tests import TEST_PARAMETER_ID
 
 SEED_PARAMETERS = [Parameter(**row) for row in json.loads((Path(__file__).parents[2] / "scripts" / "seed_data" / "parameters.json").read_text())]
 PARAMETERS = [
@@ -181,7 +182,9 @@ async def add_dataset(session, status: DatasetStatus, *variables: tuple[str, int
   await session.refresh(dataset)
   dataset_id = dataset.id
   assert dataset_id is not None
-  session.add(Variable(dataset_id=dataset_id, key="time", source_name="time", role=VariableRole.time, dimensions=["time"]))
+  session.add(
+    Variable(parameter_id=TEST_PARAMETER_ID, dataset_id=dataset_id, key="time", source_name="time", role=VariableRole.time, dimensions=["time"])
+  )
   for i, (source_name, parameter_id) in enumerate(variables):
     session.add(
       Variable(dataset_id=dataset_id, key=f"v{i}", source_name=source_name, role=VariableRole.data, dimensions=["time"], parameter_id=parameter_id)
@@ -202,7 +205,6 @@ async def test_parameter_history_counts_published_datasets_by_name(session):
   await add_dataset(session, DatasetStatus.published, ("TEMP", 68), ("Slrw", 11))
   await add_dataset(session, DatasetStatus.published, ("temp", 68))
   await add_dataset(session, DatasetStatus.published, ("temp", 5), ("other", 5))
-  await add_dataset(session, DatasetStatus.published, ("temp", None))  # no parameter chosen
   await add_dataset(session, DatasetStatus.draft, ("temp", 5))  # drafts don't count
   inspected = await add_dataset(session, DatasetStatus.published, ("temp", 5))  # nor does the dataset being inspected
 

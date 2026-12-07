@@ -614,11 +614,11 @@ def etag_matches(if_none_match: str | None, etag: str) -> bool:
   return if_none_match.strip() == "*" or any(tag.strip().removeprefix("W/").strip('"') == wanted for tag in if_none_match.split(","))
 
 
-async def parameter_names(session: SessionDep, variables: Sequence[Variable]) -> list[str | None]:
-  """The display name of each variable's parameter, `None` for a variable without one."""
-  ids = {variable.parameter_id for variable in variables} - {None}
+async def parameter_names(session: SessionDep, variables: Sequence[Variable]) -> list[str]:
+  """The display name of each variable's parameter."""
+  ids = {variable.parameter_id for variable in variables}
   names = dict((await session.exec(select(Parameter.id, Parameter.displayname).where(col(Parameter.id).in_(ids)))).all()) if ids else {}
-  return [names.get(variable.parameter_id) for variable in variables]
+  return [names[variable.parameter_id] for variable in variables]
 
 
 async def load_depth_periods(session: SessionDep, dataset_id: int, start: datetime | None, end: datetime | None) -> list[DepthPeriod]:

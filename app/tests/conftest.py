@@ -16,9 +16,15 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 import app.models
 from app.api import app
 from app.database import DATABASE_URL, engine, get_session
+from app.tests import TEST_PARAMETER_ID
 from app.worker import Worker
 
-"""Each test will run in a transaction that is rolled back at the end of the test, so the database is empty for each test."""
+"""
+Each test will run in a transaction that is rolled back at the end of the test, so the database is empty for each test,
+apart from the parameter `TEST_PARAMETER_ID`.
+"""
+
+TEST_PARAMETER = sa.text(f"INSERT INTO parameters (id, key, displayname) VALUES ({TEST_PARAMETER_ID}, 'test_parameter', 'Test parameter')")
 
 
 @pytest.fixture(scope="session")
@@ -34,6 +40,7 @@ async def session() -> AsyncGenerator[AsyncSession]:
     await conn.execute(sa.text("CREATE SCHEMA test_api"))
     await conn.execute(sa.text("SET LOCAL search_path TO test_api"))
     await conn.run_sync(SQLModel.metadata.create_all, checkfirst=False)
+    await conn.execute(TEST_PARAMETER)
 
     async with AsyncSession(conn, join_transaction_mode="create_savepoint", expire_on_commit=False) as session:
       yield session
@@ -62,6 +69,7 @@ async def worker_engine() -> AsyncGenerator[AsyncEngine]:
   try:
     async with test_engine.begin() as conn:
       await conn.run_sync(SQLModel.metadata.create_all)
+      await conn.execute(TEST_PARAMETER)
     yield test_engine
   finally:
     await test_engine.dispose()

@@ -43,7 +43,7 @@ class DataCoordinate(SQLModel):
 class DataVariable(SQLModel):
   """The values of a variable."""
 
-  parameter: str | None = Field(description="Name of the parameter the variable measures.", schema_extra={"examples": ["Water temperature"]})
+  parameter: str = Field(description="Display name of the parameter the variable measures.", schema_extra={"examples": ["Water temperature"]})
   unit: str | None = Field(schema_extra={"examples": ["degC"]})
   dimensions: list[str] = Field(description="Names of the coordinates the values run along, outermost first.", schema_extra={"examples": [["time"]]})
   flag_for: str | None = Field(description="For flag variables, the variable they flag.")

@@ -40,6 +40,7 @@ TEMPERATURE_FLAG = {
   "source_name": "temp_qual",
   "role": "flag",
   "dimensions": ["time", "depth"],
+  "parameter_id": 27,
   "flag_for": "temperature",
   "description": "1 where the temperature failed the quality checks",
 }
@@ -67,7 +68,7 @@ VARIABLE_LIST_EXAMPLES: dict[str, Example] = {
 
 
 def read_example(id: int, variable: dict) -> dict:
-  defaults = {"unit": None, "parameter_id": None, "detail": None, "flag_for": None, "description": None, "decoding": None, "legacy_axis": None}
+  defaults = {"unit": None, "detail": None, "flag_for": None, "description": None, "decoding": None, "legacy_axis": None}
   return {"id": id, "dataset_id": 123, **defaults, **variable}
 
 
@@ -130,6 +131,33 @@ def check_variables(dataset_id: int, variables: list[VariableBase]) -> None:
         raise invalid_variable(variable, f"a flag needs the dimensions of the variable it flags: {flagged.key} has {', '.join(flagged.dimensions)}")
     elif variable.flag_for is not None:
       raise invalid_variable(variable, "only flag variables can have flag_for")
+
+
+async def fill_in_keys(session: SessionDep, variables: list[VariableCreate]) -> list[VariableCreate]:
+  """
+  Gives each variable sent without a `key` the key of its parameter.
+  """
+  defaulted = [v for v in variables if v.key is None]
+  ids = {v.parameter_id for v in defaulted}
+  keys = dict((await session.exec(select(Parameter.id, Parameter.key).where(col(Parameter.id).in_(ids)))).all()) if ids else {}
+  for variable in defaulted:
+    variable.key = keys[variable.parameter_id]
+  return defaulted
+
+
+def check_default_keys(variables: list[VariableCreate], defaulted: list[VariableCreate]) -> None:
+  """
+  Rejects a key that is used more than once because a variable got it from its parameter, e.g. two air temperatures at different heights.
+  """
+  counts = Counter(v.key for v in variables)
+  for variable in defaulted:
+    if counts[variable.key] > 1:
+      users = ", ".join(v.source_name for v in variables if v.key == variable.key)
+      raise ApiError(
+        422,
+        "validation_error",
+        f"Variable key '{variable.key}' is used more than once: it's the key of their parameter, so give these variables their own key: {users}",
+      )
 
 
 async def stored_variables(session: SessionDep, dataset_id: int) -> list[Variable]:
@@ -202,6 +230,14 @@ async def list_variables(dataset_id: int, session: SessionDep):
               "summary": "Two variables have the same key",
               "value": {"detail": "Variable key 'temperature' is used more than once", "code": "validation_error"},
             },
+            "duplicate_parameter_key": {
+              "summary": "Two variables without a key have the same parameter",
+              "value": {
+                "detail": "Variable key 'air_temperature' is used more than once: it's the key of their parameter, "
+                "so give these variables their own key: at7, at10",
+                "code": "validation_error",
+              },
+            },
             "duplicate_legacy_axis": {
               "summary": "Two variables have the same legacy_axis",
               "value": {"detail": "legacy_axis 'z' is used by more than one variable: temperature, oxygen", "code": "validation_error"},
@@ -230,7 +266,11 @@ async def set_variables(
   - each `key` is used once, and so is each `legacy_axis`,
   - each of the `dimensions` names a `time` or `coordinate` variable of the list (a coordinate can name itself),
   - a `flag` variable names a `data` variable of the list in `flag_for`, and has the same `dimensions` as it,
-  - `parameter_id` exists in the parameters vocabulary.
+  - each variable has a `parameter_id` that exists in the parameters vocabulary.
+
+  `key` identifies the variable, e.g. in `?variables=temperature`. Leave it out to use the key of the variable's parameter. A variable whose
+  parameter's key is taken by another variable of the dataset needs its own, e.g. `air_temperature_7m` and `air_temperature_10m` for two air
+  temperatures.
 
   Variables are matched to the stored ones by `key`. A stored variable with the same key is updated and keeps its `id`,
   a new key adds a variable, and a stored variable whose key isn't in the list is removed. An empty list removes all variables.
@@ -249,7 +289,10 @@ async def set_variables(
   dataset = await get_dataset(session, dataset_id)
   await ensure_no_active_job(session, dataset_id)
 
-  check_variables(dataset_id, list(variables))
+  for variable in variables:
+    await check_references(session, variable, REFERENCES)
+  check_default_keys(variables, await fill_in_keys(session, variables))
+  check_variables(dataset_id, list(variables))  # type: ignore[arg-type]  # every key is filled in
 
   stored = {v.key: v for v in await stored_variables(session, dataset_id)}
 
@@ -264,9 +307,6 @@ async def set_variables(
     if count > 1:
       users = [key for key, used in legacy_axes.items() if used == axis]
       raise ApiError(422, "validation_error", f"legacy_axis '{axis}' is used by more than one variable: {', '.join(users)}")
-
-  for variable in variables:
-    await check_references(session, variable, REFERENCES)
 
   # Delete the removed variables before adding the new ones, as a new variable can take a removed one's legacy_axis,
   # and the unique constraint on (dataset_id, legacy_axis) is checked row by row.
@@ -317,6 +357,14 @@ async def set_variables(
               "summary": "The key is taken",
               "value": {"detail": "Dataset 123 already has a variable with key temperature", "code": "already_exists"},
             },
+            "parameter_key_taken": {
+              "summary": "The variable has no key, and its parameter's key is taken",
+              "value": {
+                "detail": "Dataset 123 already has a variable with key air_temperature: it's the key of the variable's parameter, "
+                "so give the variable its own key",
+                "code": "already_exists",
+              },
+            },
             "legacy_axis_taken": {
               "summary": "The legacy_axis is taken",
               "value": {"detail": "Dataset 123 already has a variable with legacy_axis z (temperature)", "code": "already_exists"},
@@ -359,6 +407,10 @@ async def create_variable(
   - `flag_for`: for a `flag` variable, the key of an existing `data` variable it flags. The flag has the same `dimensions` as that
     variable. Other roles have no `flag_for`.
 
+  `key` identifies the variable, e.g. in `?variables=temperature`. Leave it out to use the key of the variable's parameter. A variable whose
+  parameter's key is taken by another variable of the dataset needs its own, e.g. `air_temperature_7m` and `air_temperature_10m` for two air
+  temperatures.
+
   `legacy_axis` is the variable's axis in the old API (e.g. `z1`), so that old links keep working. It's optional and unique within the dataset, and can't be changed once the variable exists.
 
   The variables can't be changed while a fetch, sync or rebuild of the dataset is queued or running.
@@ -371,14 +423,17 @@ async def create_variable(
   dataset = await get_dataset(session, dataset_id)
   await ensure_no_active_job(session, dataset_id)
 
+  await check_references(session, variable, REFERENCES)
+  defaulted = await fill_in_keys(session, [variable])
+
   stored = await stored_variables(session, dataset_id)
   if any(v.key == variable.key for v in stored):
-    raise ApiError(409, "already_exists", f"Dataset {dataset_id} already has a variable with key {variable.key}")
+    hint = ": it's the key of the variable's parameter, so give the variable its own key" if defaulted else ""
+    raise ApiError(409, "already_exists", f"Dataset {dataset_id} already has a variable with key {variable.key}{hint}")
   if variable.legacy_axis is not None and (owner := next((v for v in stored if v.legacy_axis == variable.legacy_axis), None)) is not None:
     raise ApiError(409, "already_exists", f"Dataset {dataset_id} already has a variable with legacy_axis {variable.legacy_axis} ({owner.key})")
 
-  check_variables(dataset_id, [*stored, variable])
-  await check_references(session, variable, REFERENCES)
+  check_variables(dataset_id, [*stored, variable])  # type: ignore[list-item]  # the key is filled in
 
   created = Variable.model_validate(variable, update={"dataset_id": dataset_id})
   dataset.version += 1
@@ -472,7 +527,7 @@ async def update_variable(
   session: SessionDep,
 ):
   """
-  Only the fields sent are changed, and `null` clears a field. `name`, `source_name`, `role` and `dimensions` can't be `null`.
+  Only the fields sent are changed, and `null` clears a field. `key`, `source_name`, `role`, `parameter_id` and `dimensions` can't be `null`.
   Increases the dataset's `version` if anything changed.
 
   Changing a coordinate's key also changes it in the `dimensions` of the variables that use it.
