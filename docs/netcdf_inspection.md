@@ -37,7 +37,7 @@ flowchart TD
     V9 --> V10{"flag with meanings<br/>in units?"}
     V10 -- yes --> V11["unit = none<br/>(the meanings stay in attributes)"]
     V10 -- no --> V12
-    V11 --> V12["_suggest_name and add the suggestion"]
+    V11 --> V12["_suggest_key and add the suggestion"]
   end
 
   L --> F1["_link_flags: set flag_for<br/>(ancillary_variables, else temp_qual → temp)"]
@@ -67,6 +67,7 @@ flowchart TD
   F6 --> F7["warn if no latitude and longitude"]
   F7 --> OUT["InspectResult: time and coordinates first"]
   OUT --> G["guess_parameters (endpoint and script):<br/>parameter_candidates from the vocabulary"]
+  G --> K["suggest_keys: the best candidate's key,<br/>carried over to dimensions and flag_for"]
 ```
 
 ## How the file is read
@@ -105,7 +106,7 @@ Each variable that has at least one dimension becomes a suggestion with the fiel
 
 | Field                  | Rule                                                                                                                                                                        |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`                 | The file's name in lower case, other characters replaced by `_`, prefixed with `v_` if it doesn't start with a letter, made unique with `_2`, `_3`… (`O2-sat` → `o2_sat`)   |
+| `key`                  | The key of the best parameter candidate (see [Key](#key)). Otherwise the file's name in lower case, other characters replaced by `_`, prefixed with `v_` if it doesn't start with a letter, made unique with `_2`, `_3`… (`O2-sat` → `o2_sat`) |
 | `unit`                 | The `units` attribute. None for time and for flags whose units hold their meanings.                                                                                         |
 | `description`          | `long_name`                                                                                                                                                                 |
 | `flag_for`             | The data variable a flag belongs to: from the data variable's CF `ancillary_variables`, otherwise by name (`temp_qual` → `temp`). Flags on `time` or `depth` aren't linked. |
@@ -132,7 +133,15 @@ bonus = 50 × (datasets that chose this parameter / datasets with a variable of 
 
 So a name given Solar Irradiance in 12 of 13 datasets gets +46 for it, enough to beat any name match. A name used in only one dataset gets +10, which decides close calls (e.g. `temp`, as close to Air Temperature as to Water temperature by name) but doesn't overrule a clear one. The history only exists once datasets with variables are published, e.g. after the migration from the old database.
 
-The 5 best parameters are suggested, each in full with its score, best first. Among equal scores, the lower id comes first. Flags get no candidates.
+The 5 best parameters are suggested, each in full with its score, best first. Among equal scores, the lower id comes first. Flags aren't guessed: their only candidate is Binary Error Mask (`binary_error_mask`, score 100).
+
+### Key
+
+Once the candidates are known, `suggest_keys` gives each variable the key of its best candidate, the same key the API uses for a variable sent without one.
+
+- **Flags** keep the key from their name in the file (`temp_qual`)
+- **Clashes**: variables whose candidates' keys would be the same, or the same as a key that is kept, keep the keys from their names in the file, with a warning. E.g. `AirTC_2m` and `AirTC_4m` both match Air Temperature: give them keys like `air_temperature_2m` and `air_temperature_4m` by hand.
+- The new keys are carried over to `dimensions` and `flag_for`. A dimension that is the file name of a time or coordinate variable (`Z` for the coordinate `Z(Z)`) gets that variable's key too.
 
 ### Missing values (`decoding`)
 

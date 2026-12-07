@@ -9,6 +9,7 @@ See `docs/netcdf_inspection.md` for the rules.
 """
 
 import re
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -26,6 +27,8 @@ FUZZY_WEIGHT = 0.95  # a fuzzy match, even an exact one, ranks below a standard_
 HISTORY_WEIGHT = 50  # points a parameter gains if every published dataset with a variable of this name gave it this parameter
 FULL_CONFIDENCE = 5  # number of datasets from which a name's history counts fully. One dataset counts a fifth.
 CANDIDATES = 5  # number of parameter candidates suggested per variable
+FLAG_PARAMETER_KEY = "binary_error_mask"  # the parameter of quality flags
+AXIS_ROLES = (VariableRole.time, VariableRole.coordinate)  # the roles a dimension can name
 
 type History = dict[str, dict[int, int]]  # lowercased source_name -> parameter id -> number of published datasets that chose it
 
@@ -126,14 +129,18 @@ class _Key:
 
 def guess_parameters(result: InspectResult, parameters: Iterable[Parameter], history: History | None = None) -> None:
   """
-  Sets each variable's `parameter_candidates` to the `CANDIDATES` best matching parameters, best first.
-  Flags aren't guessed.
+  Sets each variable's `parameter_candidates` to the `CANDIDATES` best matching parameters, best first, then suggests keys from them.
+  Flags aren't guessed: their only candidate is the flag parameter.
   Among parameters that match equally well, the one with the lowest id comes first.
   `history` comes from `parameter_history`. Without it, only the names are compared.
   """
+  parameters = list(parameters)
   keys = _keys(parameters)
+  flag_parameter = next((p for p in parameters if p.key == FLAG_PARAMETER_KEY), None)
   for variable in result.variables:
     if variable.role == VariableRole.flag:
+      if flag_parameter is not None:
+        variable.parameter_candidates = [ParameterCandidate(parameter=ParameterRead.model_validate(flag_parameter), score=100)]
       continue
     ranked = rank_parameters(variable, keys, history or {})
     variable.parameter_candidates = [
@@ -141,6 +148,41 @@ def guess_parameters(result: InspectResult, parameters: Iterable[Parameter], his
       for c in ranked[:CANDIDATES]
       if c.parameter.id is not None
     ]
+  suggest_keys(result)
+
+
+def suggest_keys(result: InspectResult) -> None:
+  """
+  Gives each variable but flags the key of its best candidate.
+  Variables whose keys would clash keep the keys from their names in the file, with a warning.
+  The new keys are carried over to the `dimensions` and `flag_for` that named the old ones.
+  """
+  old = {id(v): v.key for v in result.variables}
+  proposed = {id(v): v.parameter_candidates[0].parameter.key for v in result.variables if v.role != VariableRole.flag and v.parameter_candidates}
+
+  clashing: dict[str, list[InspectedVariable]] = {}
+  while True:  # a key that is kept can clash with a proposed one, so repeat until no proposed key clashes
+    keys = Counter(proposed.get(id(v), v.key) for v in result.variables)
+    clashes = [v for v in result.variables if id(v) in proposed and keys[proposed[id(v)]] > 1]
+    if not clashes:
+      break
+    for v in clashes:
+      clashing.setdefault(proposed.pop(id(v)), []).append(v)
+
+  for key, variables in clashing.items():
+    names = ", ".join(v.source_name for v in variables)
+    result.warnings.append(f"{names}: all match the parameter '{key}', so they keep keys from their names in the file. Check their keys.")
+
+  axes = [v for v in result.variables if v.role in AXIS_ROLES]
+  axis_keys = {v.source_name: proposed.get(id(v), v.key) for v in axes} | {old[id(v)]: proposed[id(v)] for v in axes if id(v) in proposed}
+  data_keys = {old[id(v)]: proposed[id(v)] for v in result.variables if v.role == VariableRole.data and id(v) in proposed}
+  for v in result.variables:
+    v.dimensions = [axis_keys.get(dimension, dimension) for dimension in v.dimensions]
+    if v.flag_for is not None:
+      v.flag_for = data_keys.get(v.flag_for, v.flag_for)
+  for v in result.variables:
+    if id(v) in proposed:
+      v.key = proposed[id(v)]
 
 
 async def parameter_history(session: AsyncSession, dataset_id: int, source_names: Iterable[str]) -> History:

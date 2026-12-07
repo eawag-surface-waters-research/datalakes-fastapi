@@ -32,15 +32,8 @@ def variable(source_name: str, role=VariableRole.data, **attributes) -> Inspecte
   )
 
 
-def candidates(variable: InspectedVariable, history: History | None = None) -> list[tuple[int, float]]:
-  """The candidates of one variable as (parameter_id, score), guessed from the seed vocabulary."""
-  _, _ = guessed(variable, parameters=SEED_PARAMETERS, history=history)
-  return [(c.parameter.id, c.score) for c in variable.parameter_candidates]
-
-
-def guessed(*variables: InspectedVariable, parameters=PARAMETERS, history: History | None = None) -> tuple[dict[str, int | None], list[str]]:
-  """The best candidate's parameter id by source_name (None without candidates), and the warnings."""
-  result = InspectResult(
+def inspect_result(*variables: InspectedVariable) -> InspectResult:
+  return InspectResult(
     file="data.nc",
     format="netcdf4",
     dimensions={"time": 4},
@@ -53,6 +46,17 @@ def guessed(*variables: InspectedVariable, parameters=PARAMETERS, history: Histo
     global_attributes={},
     warnings=[],
   )
+
+
+def candidates(variable: InspectedVariable, history: History | None = None) -> list[tuple[int, float]]:
+  """The candidates of one variable as (parameter_id, score), guessed from the seed vocabulary."""
+  _, _ = guessed(variable, parameters=SEED_PARAMETERS, history=history)
+  return [(c.parameter.id, c.score) for c in variable.parameter_candidates]
+
+
+def guessed(*variables: InspectedVariable, parameters=PARAMETERS, history: History | None = None) -> tuple[dict[str, int | None], list[str]]:
+  """The best candidate's parameter id by source_name (None without candidates), and the warnings."""
+  result = inspect_result(*variables)
   guess_parameters(result, parameters, history)
   return {v.source_name: v.parameter_candidates[0].parameter.id if v.parameter_candidates else None for v in result.variables}, result.warnings
 
@@ -117,7 +121,9 @@ def test_names_that_say_what_was_measured_where_get_the_same_parameter():
     parameters=SEED_PARAMETERS,
   )
   assert ids == {"AirTC_2m": 6, "AirTC_4m": 6}
-  assert warnings == []
+  assert warnings == [
+    "AirTC_2m, AirTC_4m: all match the parameter 'air_temperature', so they keep keys from their names in the file. Check their keys."
+  ]
 
 
 @pytest.mark.parametrize("source_name", ["mixed_layer", "u", "Ptemp"])
@@ -209,3 +215,58 @@ async def test_parameter_history_counts_published_datasets_by_name(session):
   inspected = await add_dataset(session, DatasetStatus.published, ("temp", 5))  # nor does the dataset being inspected
 
   assert await parameter_history(session, inspected, ["temp", "SLRW", "unknown"]) == {"temp": {68: 2, 5: 1}, "slrw": {11: 1}}
+
+
+FLAG_PARAMETER = Parameter(id=27, key="binary_error_mask", displayname="Binary Error Mask")
+
+
+def inspected(key: str, source_name: str, role: VariableRole, dimensions: list[str], flag_for: str | None = None, **attributes) -> InspectedVariable:
+  return InspectedVariable(
+    key=key,
+    source_name=source_name,
+    role=role,
+    dimensions=dimensions,
+    flag_for=flag_for,
+    shape=[4],
+    attributes=attributes,
+    sample=SampleSummary(count=4, missing=0, min=None, max=None),
+  )
+
+
+def test_keys_are_the_best_candidates_keys_and_carried_over_to_dimensions_and_flag_for():
+  result = inspect_result(
+    inspected("time", "time", VariableRole.time, ["time"], standard_name="time"),
+    inspected("z", "Z", VariableRole.coordinate, ["Z"], standard_name="depth"),
+    inspected("t", "T", VariableRole.data, ["time", "Z"], long_name="Water temperature"),
+    inspected("t_qual", "T_qual", VariableRole.flag, ["time", "Z"], flag_for="t"),
+  )
+  guess_parameters(result, [*PARAMETERS, FLAG_PARAMETER])
+  assert [(v.key, v.dimensions, v.flag_for) for v in result.variables] == [
+    ("time", ["time"], None),
+    ("depth", ["depth"], None),  # Z was the coordinate's name in the file
+    ("water_temperature", ["time", "depth"], None),
+    ("t_qual", ["time", "depth"], "water_temperature"),  # flags keep their keys
+  ]
+  assert result.warnings == []
+
+
+def test_flags_get_the_flag_parameter():
+  result = inspect_result(inspected("t_qual", "T_qual", VariableRole.flag, ["time"]))
+  guess_parameters(result, [*PARAMETERS, FLAG_PARAMETER])
+  assert [(c.parameter.id, c.score) for c in result.variables[0].parameter_candidates] == [(27, 100)]
+
+  result = inspect_result(inspected("t_qual", "T_qual", VariableRole.flag, ["time"]))
+  guess_parameters(result, PARAMETERS)  # without the flag parameter in the vocabulary
+  assert result.variables[0].parameter_candidates == []
+
+
+def test_a_key_that_is_taken_by_a_kept_key_isnt_used():
+  """A flag keeps its key from the file, so a data variable can't take it, even as its parameter's key."""
+  result = inspect_result(
+    inspected("time", "time", VariableRole.time, ["time"], standard_name="time"),
+    inspected("salinity", "salinity", VariableRole.flag, ["time"]),
+    inspected("sal", "sal", VariableRole.data, ["time"], standard_name="salinity"),
+  )
+  guess_parameters(result, PARAMETERS)
+  assert [v.key for v in result.variables] == ["time", "salinity", "sal"]
+  assert result.warnings == ["sal: all match the parameter 'salinity', so they keep keys from their names in the file. Check their keys."]

@@ -47,7 +47,7 @@ class InspectedVariable(VariableCommon):
 
   parameter_candidates: list[ParameterCandidate] = Field(
     default_factory=list,
-    description="Up to 5 parameters the variable may measure, best first. Empty for flags and if the vocabulary is empty. "
+    description="Up to 5 parameters the variable may measure, best first. Flags get only Binary Error Mask. Empty if the vocabulary is empty. "
     "Even the first may be a weak match, so check it.",
   )
 

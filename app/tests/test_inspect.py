@@ -89,7 +89,7 @@ async def test_inspect_file(client, session, filesystem):
   assert [(v["key"], v["role"], v["parameter_candidates"][0]["parameter"]["id"]) for v in body["variables"]] == [
     ("time", "time", 1),
     ("depth", "coordinate", 2),
-    ("temp", "data", 5),
+    ("water_temperature", "data", 5),
   ]
   temp = body["variables"][2]
   assert temp["dimensions"] == ["time", "depth"]
@@ -98,6 +98,11 @@ async def test_inspect_file(client, session, filesystem):
   assert temp["shape"] == [3, 2]
   assert temp["sample"] == {"count": 6, "missing": 1, "min": 9.0, "max": 11.0}
   assert body["warnings"] == ["temp: placeholder values found in the sample, suggested decoding {'missing_values': [-9999]}."]
+
+  # the suggestions can be sent as they are, with the first candidates as parameters
+  suggested = [v | {"parameter_id": v["parameter_candidates"][0]["parameter"]["id"]} for v in body["variables"]]
+  response = await client.put(f"/datasets/{dataset.id}/variables", json=suggested)
+  assert response.status_code == 200, response.json()
 
 
 async def test_inspect_learns_from_published_datasets(client, session, filesystem):
@@ -122,7 +127,7 @@ async def test_inspect_learns_from_published_datasets(client, session, filesyste
 
   response = await client.post(f"/datasets/{dataset.id}/inspect", json={"file": FILE})
   assert response.status_code == 200
-  temp = {v["key"]: v for v in response.json()["variables"]}["temp"]
+  temp = {v["source_name"]: v for v in response.json()["variables"]}["temp"]
   assert [c["parameter"]["id"] for c in temp["parameter_candidates"]][:2] == [68, 5]
 
 
