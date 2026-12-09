@@ -2264,7 +2264,7 @@ paths:
                 no_variables:
                   summary: The dataset has no variables yet
                   value:
-                    detail: Dataset 512 has no variables
+                    detail: Dataset 512 has no variables. Fetch, inspect and create the variables, then rebuild it.
                     code: no_variables
 
   # ---------------------------------------------------------------------------

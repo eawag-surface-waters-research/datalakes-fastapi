@@ -54,16 +54,22 @@ async def ensure_no_active_job(session: SessionDep, dataset_id: int) -> None:
     raise ApiError(409, "job_in_progress", f"Dataset {dataset_id} already has a job {active.status} (job {active.id})")
 
 
-async def get_dataset_with_source(session: SessionDep, dataset_id: int, verb: str, lock: bool = False) -> Dataset:
-  """
-  The dataset, if it has a source. Raises 404 for an unknown dataset, and 422 for a link dataset or a dataset without a source.
-  """
+async def get_data_dataset(session: SessionDep, dataset_id: int, verb: str, lock: bool = False) -> Dataset:
+  """The dataset, if it isn't a link dataset. Raises 404 for an unknown dataset, and 422 for a link dataset."""
   dataset = await session.get(Dataset, dataset_id, with_for_update=lock)
 
   if dataset is None:
     raise not_found("Dataset", dataset_id)
   if dataset.kind == DatasetKind.link:
     raise ApiError(422, "link_dataset", f"Dataset {dataset_id} is a link dataset and can't be {verb}")
+  return dataset
+
+
+async def get_dataset_with_source(session: SessionDep, dataset_id: int, verb: str, lock: bool = False) -> Dataset:
+  """
+  The dataset, if it has a source. Raises 404 for an unknown dataset, and 422 for a link dataset or a dataset without a source.
+  """
+  dataset = await get_data_dataset(session, dataset_id, verb, lock)
   if (await session.exec(select(Source.id).where(Source.dataset_id == dataset_id))).first() is None:
     raise ApiError(422, "no_source", f"Dataset {dataset_id} has no source")
 
@@ -76,15 +82,18 @@ async def ensure_has_variables(session: SessionDep, dataset_id: int) -> None:
     raise ApiError(422, "no_variables", f"Dataset {dataset_id} has no variables. Fetch, inspect and create the variables, then rebuild it.")
 
 
-async def queue_dataset_job(session: SessionDep, dataset_id: int, type: JobType, *, needs_variables: bool = False) -> Job:
+async def queue_dataset_job(session: SessionDep, dataset_id: int, type: JobType, *, needs_variables: bool = False, needs_source: bool = True) -> Job:
   """
-  Queues a job of an exclusive type for a dataset that has a source.
-  Raises 404 for an unknown dataset, 422 for a dataset without a source (or without variables, if `needs_variables`),
-  and 409 if another exclusive job is queued or running.
+  Queues a job of an exclusive type for a dataset.
+  Raises 404 for an unknown dataset, 422 for a link dataset, a dataset without a source (if `needs_source`) or without variables
+  (if `needs_variables`), and 409 if another exclusive job is queued or running.
   """
   # Locking the dataset row makes concurrent requests for the same dataset wait here, so only one of them queues a job.
   # The lock is released by the commit in `enqueue`, or by the rollback when an error is raised.
-  await get_dataset_with_source(session, dataset_id, VERBS[type], lock=True)
+  if needs_source:
+    await get_dataset_with_source(session, dataset_id, VERBS[type], lock=True)
+  else:
+    await get_data_dataset(session, dataset_id, VERBS[type], lock=True)
   if needs_variables:
     await ensure_has_variables(session, dataset_id)
   await ensure_no_active_job(session, dataset_id)
@@ -204,6 +213,61 @@ async def sync_dataset(dataset_id: int, session: SessionDep):
   **Access:** user (own datasets) or owner, or the dataset's sync token.
   """
   return await queue_dataset_job(session, dataset_id, JobType.sync, needs_variables=True)
+
+
+@router.post(
+  "/{dataset_id}/rebuild",
+  response_model=JobRead,
+  status_code=202,
+  summary="Rebuild a dataset's data from its archived files",
+  responses={
+    **job_accepted_response(JobType.rebuild),
+    **NOT_FOUND_RESPONSE,
+    **CONFLICT_RESPONSE,
+    422: {
+      "model": ErrorResponse,
+      "description": "The dataset is a link dataset or has no variables, so there is nothing to rebuild.",
+      "content": {
+        "application/json": {
+          "examples": {
+            "link_dataset": {
+              "summary": "The dataset is a link dataset",
+              "value": {"detail": "Dataset 2 is a link dataset and can't be rebuilt", "code": "link_dataset"},
+            },
+            "no_variables": {
+              "summary": "The dataset has no variables yet",
+              "value": {
+                "detail": "Dataset 512 has no variables. Fetch, inspect and create the variables, then rebuild it.",
+                "code": "no_variables",
+              },
+            },
+          }
+        }
+      },
+    },
+  },
+)
+async def rebuild_dataset(dataset_id: int, session: SessionDep):
+  """
+  Queues a `rebuild` job that throws away the dataset's Zarr stores and builds it again from scratch, from all the files in the
+  archive. A normal sync only processes new and changed files. To fetch the files again first, call `POST /datasets/{dataset_id}/fetch`.
+
+  The new stores are written next to the current ones. Requests keep being answered from the current data until the new data is
+  complete, and then one switch replaces it and increases the dataset's `version`. If the rebuild fails, the current data stays as it was.
+
+  Every rebuild is strict. Every archived file is checked against the dataset's variables, as described under `sync`, including
+  the files already built, failed or ignored, before anything is written. One failing file, or one file that isn't NetCDF, fails the
+  whole rebuild, and the current data stays as it was.
+
+  - **Drafts** are rebuilt as usual.
+  - **Link datasets** have no data to rebuild (422).
+  - A dataset without variables can't be rebuilt (422 `no_variables`).
+
+  To rebuild many datasets, use `POST /admin/regenerate`.
+
+  **Access:** user (own datasets) or owner.
+  """
+  return await queue_dataset_job(session, dataset_id, JobType.rebuild, needs_variables=True, needs_source=False)
 
 
 INSPECTED_FILE_EXAMPLE = "L2_ThermistorChain_202406.nc"

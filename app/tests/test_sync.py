@@ -120,3 +120,67 @@ async def test_sync_dataset_without_variables(client, session):
     "code": "no_variables",
   }
   assert (await client.get(f"/datasets/{dataset.id}/jobs")).json() == []
+
+
+async def test_rebuild_queues_a_job(client, session):
+  dataset = await add_dataset(session)
+  await add_variable(session, dataset.id)
+  response = await client.post(f"/datasets/{dataset.id}/rebuild")
+  assert response.status_code == 202
+  body = response.json()
+  assert (body["dataset_id"], body["type"], body["status"]) == (dataset.id, "rebuild", "queued")
+
+  job = await session.get(Job, body["id"])
+  assert job is not None
+  assert (job.type, job.params) == (JobType.rebuild, {})
+
+
+async def test_rebuild_dataset_without_source(client, session):
+  # the archive stays when the source is removed, so the dataset can still be rebuilt
+  dataset = await add_dataset(session, with_source=False)
+  await add_variable(session, dataset.id)
+  response = await client.post(f"/datasets/{dataset.id}/rebuild")
+  assert response.status_code == 202
+  assert response.json()["type"] == "rebuild"
+
+
+async def test_rebuild_unknown_dataset(client):
+  response = await client.post("/datasets/999/rebuild")
+  assert response.status_code == 404
+  assert response.json() == {"detail": "Dataset 999 not found", "code": "not_found"}
+
+
+async def test_rebuild_link_dataset(client, session):
+  dataset = await add_dataset(session, kind=DatasetKind.link, with_source=False)
+  response = await client.post(f"/datasets/{dataset.id}/rebuild")
+  assert response.status_code == 422
+  assert response.json() == {"detail": f"Dataset {dataset.id} is a link dataset and can't be rebuilt", "code": "link_dataset"}
+
+
+async def test_rebuild_dataset_without_variables(client, session):
+  dataset = await add_dataset(session)
+  response = await client.post(f"/datasets/{dataset.id}/rebuild")
+  assert response.status_code == 422
+  assert response.json() == {
+    "detail": f"Dataset {dataset.id} has no variables. Fetch, inspect and create the variables, then rebuild it.",
+    "code": "no_variables",
+  }
+  assert (await client.get(f"/datasets/{dataset.id}/jobs")).json() == []
+
+
+@pytest.mark.parametrize("type", [JobType.fetch, JobType.sync, JobType.rebuild])
+@pytest.mark.parametrize("status", [JobStatus.queued, JobStatus.running])
+async def test_rebuild_while_a_job_is_in_progress(client, session, type, status):
+  dataset = await add_dataset(session)
+  await add_variable(session, dataset.id)
+  active = await add_job(session, dataset.id, type=type, status=status)
+  response = await client.post(f"/datasets/{dataset.id}/rebuild")
+  assert response.status_code == 409
+  assert response.json() == {"detail": f"Dataset {dataset.id} already has a job {status} (job {active.id})", "code": "job_in_progress"}
+
+
+async def test_rebuild_while_an_export_runs(client, session):
+  dataset = await add_dataset(session)
+  await add_variable(session, dataset.id)
+  await add_job(session, dataset.id, type=JobType.export, status=JobStatus.running)
+  assert (await client.post(f"/datasets/{dataset.id}/rebuild")).status_code == 202
