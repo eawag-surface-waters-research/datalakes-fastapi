@@ -49,10 +49,10 @@ class Update:
 class Checked:
   """The outcome of checking the files to build."""
 
-  strict: bool  # whether the dataset has never been built
+  strict: bool  # whether every archived file was checked and one failing file fails the build: the dataset has never been built, or a rebuild
   checks: dict[str, FileCheck]  # by path, every checked file
   failed: list[str]  # paths of the files that failed, including the unsupported ones when strict
-  ignored: list[str]  # paths of the unsupported files of a built dataset
+  ignored: list[str]  # paths of the unsupported files when not strict
 
   @property
   def passed(self) -> list[str]:
@@ -91,25 +91,32 @@ async def depth_parameter_id(context: JobContext) -> int | None:
 
 
 async def check_files(
-  context: JobContext, dataset: Dataset, variables: list[Variable], axis_variable: VariableCommon | None = None, profile: bool = False
+  context: JobContext,
+  dataset: Dataset,
+  variables: list[Variable],
+  axis_variable: VariableCommon | None = None,
+  profile: bool = False,
+  strict: bool = False,
 ) -> Checked:
   """
   Checks the files to build and records the outcome in the file index: a failing file is marked `failed` with its problems, a file
-  that isn't NetCDF `ignored` (built datasets only), and a passing file stays `new` with the time range it covers and its depths.
+  that isn't NetCDF `ignored` (when not strict), and a passing file stays `new` with the time range it covers and its depths.
   `axis_variable` is the dataset's second axis. Only a vertical one (a `timeSeriesProfile`'s) gives the file's depths, a `timeSeries`'s
   axis (e.g. wavelength) doesn't. `profile` for a profile dataset, whose `axis_variable` is its casts' depth coordinate.
+  `strict` (a rebuild) checks every archived file and counts unsupported ones as failed, as for a dataset that has never been built.
   Reports progress from 0 to 1.
   """
   assert dataset.id is not None
 
-  # If this dataset has never been built, check every archived file. Otherwise only the new files, as the others have already been checked and built
-  strict = dataset.built_at is None
+  # If this dataset has never been built (or it's rebuilt), check every archived file. Otherwise only the new files, as the others
+  # have already been checked and built
+  strict = strict or dataset.built_at is None
   vertical = dataset.feature_type == FeatureType.time_series_profile
 
   async with context.session() as session:
     query = select(File.path).where(File.dataset_id == dataset.id)
     if not strict:
-      # only check all files in the first build, later only the new files
+      # only check all files in a strict build, otherwise only the new files
       query = query.where(File.status == FileStatus.new)
     paths = list((await session.exec(query.order_by(col(File.path)))).all())
 
@@ -165,6 +172,7 @@ def write_changes(
   checked: Checked,
   affected: tuple[datetime, datetime] | None,
   build_everything_reason: str | None,
+  fresh: bool = False,
 ) -> Update | None:
   """
   Writes the changed data into the session in the cheapest way possible:
@@ -187,7 +195,9 @@ def write_changes(
   if has_data and axis_var is not None and axis_var.key in current_var_names:
     store_axis = xr.open_zarr(session.store, consolidated=False, chunks=None)[axis_var.key].values
 
-  axis = None if axis_var is None else _axis_values(store_axis, checked)
+  axis = (
+    None if axis_var is None else _axis_values(None if fresh else store_axis, checked)
+  )  # the sorted union of the store's axis values and those of the files that passed the checks
   expected_var_names = {variable.key for variable in variables if variable.key != time_name and (axis_var is None or variable.key != axis_var.key)}
 
   if build_everything_reason is None:

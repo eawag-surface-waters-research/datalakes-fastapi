@@ -2181,7 +2181,7 @@ paths:
 
         **File checks.** Before a file is processed, it's checked against the dataset's variables. It must be NetCDF (`.nc`), contain every variable's `source_name` with the declared dimensions and, where the variable has a `unit`, the same `units`. Time must have CF units, e.g. `seconds since 1970-01-01 00:00:00`. Variables the dataset doesn't use are fine: they're named in a warning in the log.
 
-        A file that fails the checks is marked `failed` in the file index with every problem found, and isn't checked again until it changes in the source. The other files are still written, and the job ends as `failed` with the problems grouped, so they're noticed. A file in another format is marked `ignored` and doesn't fail the job. This applies once the dataset has been built: before that, see `rebuild`. If a year's data can't be written, nothing is switched and the job fails.
+        A file that fails the checks is marked `failed` in the file index with every problem found, and isn't checked again until it changes in the source or the dataset is rebuilt. The other files are still written, and the job ends as `failed` with the problems grouped, so they're noticed. A file in another format is marked `ignored` and doesn't fail the job. This applies once the dataset has been built: before that, see `rebuild`. If a year's data can't be written, nothing is switched and the job fails.
 
         **External callers**, such as a processing pipeline, call this endpoint after uploading new data to the source. Some datasets update every 20 minutes, so a sync with nothing new is cheap. External callers use the dataset's sync token.
 
@@ -2233,7 +2233,7 @@ paths:
 
         The new stores are written next to the current ones. Requests keep being answered from the current data until the new data is complete, and then one switch replaces it and increases the dataset's `version`. If the rebuild fails, the current data stays as it was.
 
-        **The first build is strict.** Every file is checked against the dataset's variables, as described under `sync`. Until a dataset has been built once, all archived files are checked before anything is written, and one failing file, or one file that isn't NetCDF, fails the whole build. The job then lists every failing file with every problem, and the file index has them as `failed`, so everything can be fixed at once. Fix the files (or leave stray ones out with the source's `include` patterns) or the variables, fetch, and rebuild again. Once the dataset has been built, a rebuild skips failing files and ignores other formats like a sync.
+        **Every rebuild is strict.** Every archived file is checked against the dataset's variables, as described under `sync`, including the files already built, failed or ignored, before anything is written. One failing file, or one file that isn't NetCDF, fails the whole rebuild, and the current data stays as it was. The job then lists every failing file with every problem, and the file index has them as `failed`, so everything can be fixed at once. Fix the files (or leave stray ones out with the source's `include` patterns) or the variables, fetch, and rebuild again.
 
         - **Drafts** are rebuilt as usual.
         - **Link datasets** have no data to rebuild (422).
@@ -3578,11 +3578,11 @@ components:
             files_checked:
               type: integer
               minimum: 0
-              description: Files checked against the dataset's variables. Every archived file if the dataset has never been built, otherwise the files marked `new`.
+              description: Files checked against the dataset's variables. Every archived file in a rebuild or if the dataset has never been built, otherwise the files marked `new`.
             files_ignored:
               type: integer
               minimum: 0
-              description: Files that aren't NetCDF, marked `ignored` and left out of the data. Only once the dataset has been built; before that, they fail the job.
+              description: Files that aren't NetCDF, marked `ignored` and left out of the data. Only in a sync of a dataset that has been built; in a rebuild or before the first build, they fail the job.
             files_failed:
               type: array
               description: Files that failed the checks, marked `failed` in the file index. Their data is left out.
