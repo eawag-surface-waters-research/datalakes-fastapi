@@ -1,0 +1,117 @@
+from datetime import UTC, datetime, time, timedelta
+from typing import Annotated
+
+from fastapi import APIRouter, Query, Response
+from sqlmodel import col, select
+
+from app.database import SessionDep
+from app.enums import DatasetKind, FeatureType, VariableRole
+from app.errors import ApiError, ErrorResponse, not_found
+from app.models import Coverage, Dataset, Variable
+from app.openapi import PUBLIC_TAG
+from app.params import End, Start, parse_time_range
+from app.routes.data import IfNoneMatch, etag_matches
+from app.schemas.coverage import AvailabilityInterval, AvailabilityRead
+
+router = APIRouter(tags=["Availability"])
+
+AvailabilityVariable = Annotated[str, Query(description="The data variable, by key. Flags have no availability.", examples=["temperature"])]
+
+AVAILABILITY_EXAMPLE = {
+  "dataset_id": 123,
+  "version": 14,
+  "feature_type": "timeSeriesProfile",
+  "variable": "temperature",
+  "intervals": [
+    {"start": "2019-03-07T00:00:00Z", "end": "2021-07-14T09:20:00Z"},
+    {"start": "2021-08-02T11:00:00Z", "end": "2024-10-29T23:50:00Z"},
+  ],
+  "days": None,
+}
+
+
+@router.get(
+  "/datasets/{dataset_id}/availability",
+  response_model=AvailabilityRead,
+  summary="When a dataset has data for a variable",
+  tags=[PUBLIC_TAG],
+  responses={
+    200: {
+      "description": "The availability. The dataset's version is also in the `ETag` header.",
+      "content": {"application/json": {"example": AVAILABILITY_EXAMPLE}},
+    },
+    304: {"description": "The dataset hasn't changed since the `ETag` sent in `If-None-Match`. No body."},
+    400: {"model": ErrorResponse, "description": "A data variable the dataset doesn't have, or `start` is after `end`."},
+    404: {"model": ErrorResponse, "description": "The dataset doesn't exist, has no data yet, or is a link dataset."},
+  },
+)
+async def get_availability(
+  dataset_id: int,
+  session: SessionDep,
+  response: Response,
+  variable: AvailabilityVariable,
+  start: Start = None,
+  end: End = None,
+  if_none_match: IfNoneMatch = None,
+):
+  """
+  Returns when one variable of the dataset has valid data.
+  It's computed while the data is built, so it answers without reading the data. The shape depends on the dataset's `feature_type`:
+
+  - **`timeSeries` and `timeSeriesProfile`:** `intervals`, the periods with valid data. A time counts when the variable has a valid
+    value there, at any depth. An interval ends at a gap: a step between two valid values that is longer than 3 times the median of
+    the 10 steps before and the 10 steps after it. A few missing values don't split an interval, and neither does a change of sampling rate.
+  - **`profile`:** `days`, the days (UTC) with at least one cast with a valid value of the variable.
+
+  With `start` and `end`, only the intervals or days that overlap the range are returned.
+
+  - **Drafts:** work like any other dataset.
+  - **Link datasets** have no data here (404 with code `link_dataset`).
+
+  **Access:** public.
+  """
+  dataset = await session.get(Dataset, dataset_id)
+  if dataset is None:
+    raise not_found("Dataset", dataset_id)
+  if dataset.kind == DatasetKind.link:
+    raise ApiError(404, "link_dataset", f"Dataset {dataset_id} is a link dataset. Its data is at {dataset.external_url}")
+  start_time, end_time = parse_time_range(start, end)
+  if dataset.snapshot_id is None or dataset.feature_type is None:
+    raise ApiError(404, "no_data", f"Dataset {dataset_id} has no data yet. Sync it first.")
+
+  query = select(Variable).where(Variable.dataset_id == dataset_id, Variable.role == VariableRole.data).order_by(col(Variable.id))
+  data_variables = (await session.exec(query)).all()
+  selected = next((data_variable for data_variable in data_variables if data_variable.key == variable), None)
+  if selected is None:
+    keys = ", ".join(data_variable.key for data_variable in data_variables) or "none"
+    raise ApiError(400, "unknown_variable", f"Dataset {dataset_id} has no data variable '{variable}'. Data variables: {keys}")
+
+  etag = f'"{dataset_id}-v{dataset.version}"'
+  if etag_matches(if_none_match, etag):
+    return Response(status_code=304, headers={"ETag": etag})
+  response.headers["ETag"] = etag
+
+  profile = dataset.feature_type == FeatureType.profile
+  if profile:
+    # the days that overlap the range: the casts from the start of `start`'s day to the end of `end`'s day
+    start_time = None if start_time is None else datetime.combine(start_time.astimezone(UTC).date(), time.min, UTC)
+    end_time = None if end_time is None else datetime.combine(end_time.astimezone(UTC).date() + timedelta(days=1), time.min, UTC)
+
+  query = select(Coverage.start, Coverage.end).where(Coverage.variable_id == selected.id)
+  if start_time is not None:
+    query = query.where(col(Coverage.end) >= start_time)
+  if end_time is not None:
+    query = query.where(col(Coverage.start) < end_time) if profile else query.where(col(Coverage.start) <= end_time)
+  rows = (await session.exec(query.order_by(col(Coverage.start)))).all()
+
+  body = AvailabilityRead(
+    dataset_id=dataset_id, version=dataset.version, feature_type=dataset.feature_type, variable=variable, intervals=None, days=None
+  )
+  if profile:
+    body.days = sorted({cast.astimezone(UTC).date() for cast, _ in rows})
+  else:
+    body.intervals = [
+      AvailabilityInterval(start=max(row_start, start_time) if start_time else row_start, end=min(row_end, end_time) if end_time else row_end)
+      for row_start, row_end in rows
+    ]
+  return body

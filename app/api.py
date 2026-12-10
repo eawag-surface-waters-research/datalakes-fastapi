@@ -14,7 +14,7 @@ from app.database import DATABASE_URL, check_db_connection, engine, get_safe_db_
 from app.errors import add_exception_handlers
 from app.observability import setup_observability
 from app.openapi import ADMIN_DOCS_URL, setup_openapi
-from app.routes import data, datasets, exports, files, jobs, maintenance, profiles, sources, sync, variables
+from app.routes import availability, data, datasets, exports, files, jobs, maintenance, profiles, sources, sync, variables
 
 setup_observability()
 logger = logging.getLogger(__name__)
@@ -102,6 +102,7 @@ app.include_router(jobs.router)
 app.include_router(files.router)
 app.include_router(data.router)
 app.include_router(profiles.router)
+app.include_router(availability.router)
 app.include_router(exports.router)
 app.include_router(exports.maintenance_router)
 app.include_router(maintenance.router)
