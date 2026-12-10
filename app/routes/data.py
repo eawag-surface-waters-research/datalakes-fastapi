@@ -19,9 +19,22 @@ from app.inspection import utc_datetime
 from app.models import Dataset, File, Parameter, Variable
 from app.openapi import PUBLIC_TAG
 from app.params import After, Before, Nearest, parse_cast_selection, parse_time_range
-from app.reading import CastData, Data, in_read_pool, mask_flagged, merge_depths, read_cast_data, read_data, select_samples, split_by_depths
+from app.reading import (
+  CastData,
+  Data,
+  Latest,
+  in_read_pool,
+  mask_flagged,
+  merge_depths,
+  read_cast_data,
+  read_data,
+  read_latest,
+  read_latest_cast,
+  select_samples,
+  split_by_depths,
+)
 from app.repos import snapshot_store
-from app.schemas.data import DataResponse
+from app.schemas.data import DataResponse, LatestResponse
 
 router = APIRouter(tags=["Data"])
 
@@ -121,6 +134,30 @@ TIME_SERIES_CSV_EXAMPLE = """time,air_temperature,wind_speed
 2024-10-30T09:10:00.000Z,11.0,
 2024-10-30T09:20:00.000Z,11.1,3.4
 """
+
+LATEST_TIME_SERIES_PROFILE_EXAMPLE = {
+  "dataset_id": 123,
+  "version": 14,
+  "feature_type": "timeSeriesProfile",
+  "variables": {
+    "temperature": {
+      "parameter": "Water temperature",
+      "unit": "degC",
+      "time": "2024-10-29T23:50:00Z",
+      "coordinates": {"depth": {"unit": "m", "values": [0.5, 1.0, 1.5]}},
+      "values": [14.2, 14.2, None],
+    }
+  },
+}
+LATEST_TIME_SERIES_EXAMPLE = {
+  "dataset_id": 124,
+  "version": 2203,
+  "feature_type": "timeSeries",
+  "variables": {
+    "air_temperature": {"parameter": "Air Temperature", "unit": "degC", "time": "2024-10-30T09:50:00Z", "coordinates": {}, "values": 11.4},
+    "wind_speed": {"parameter": "Wind Speed", "unit": "m/s", "time": "2024-10-30T09:40:00Z", "coordinates": {}, "values": 3.2},
+  },
+}
 
 Variables = Annotated[
   str | None,
@@ -289,13 +326,8 @@ async def get_data(
 
   **Access:** public.
   """
-  dataset = await session.get(Dataset, dataset_id)
-  if dataset is None:
-    raise not_found("Dataset", dataset_id)
-  if dataset.kind == DatasetKind.link:
-    raise ApiError(404, "link_dataset", f"Dataset {dataset_id} is a link dataset. Its data is at {dataset.external_url}")
-  if dataset.snapshot_id is None or dataset.time_start is None or dataset.time_end is None:
-    raise ApiError(404, "no_data", f"Dataset {dataset_id} has no data yet. Sync it first.")
+  dataset = await dataset_with_data(session, dataset_id)
+  assert dataset.time_start is not None and dataset.time_end is not None
   if dataset.feature_type == FeatureType.profile:
     check_axis_range(dataset_id, None, axis_min, axis_max)
     check_blocks(dataset_id, dataset.feature_type, blocks)
@@ -317,17 +349,7 @@ async def get_data(
   start_time, end_time = parse_time_range(start, end)
   dataset_variables = list((await session.exec(select(Variable).where(Variable.dataset_id == dataset_id).order_by(col(Variable.id)))).all())
 
-  time_variable = next(variable for variable in dataset_variables if variable.role == VariableRole.time)
-  feature_type = dataset.feature_type
-  if feature_type is None:  # e.g. removed after the data was written
-    raise ApiError(409, "no_feature_type", f"Dataset {dataset_id} has no feature_type, so its data can't be read. Set it and sync it again.")
-
-  try:
-    axis = axis_variable(dataset_variables, feature_type)  # the second axis: a timeSeriesProfile's depth, or e.g. a wavelength
-  except DataError as error:
-    raise ApiError(409, "invalid_variables", f"Dataset {dataset_id}'s variables don't fit a {feature_type}: {error}") from None
-
-  depth = depth_variable(dataset_variables, feature_type)  # the axis, if it's vertical
+  time_variable, axis, depth = time_series_axes(dataset, dataset_variables)
   check_depth_range(dataset_id, depth, depth_min, depth_max)
   check_axis_range(dataset_id, axis if depth is None else None, axis_min, axis_max)
 
@@ -514,6 +536,138 @@ def cast_body(
   if format == DataFormat.csv:
     return csv_body(body, time_name)
   return json_body(body)
+
+
+@router.get(
+  "/datasets/{dataset_id}/latest",
+  response_model=LatestResponse,
+  summary="Get the latest values",
+  tags=[PUBLIC_TAG],
+  responses={
+    200: {
+      "description": "The latest values.",
+      "content": {
+        "application/json": {
+          "examples": {
+            "timeSeriesProfile": {"summary": "The latest temperature profile of a thermistor chain", "value": LATEST_TIME_SERIES_PROFILE_EXAMPLE},
+            "timeSeries": {"summary": "The latest values of a weather station", "value": LATEST_TIME_SERIES_EXAMPLE},
+          }
+        }
+      },
+    },
+    304: {"description": "The dataset hasn't changed since the `ETag` sent in `If-None-Match`. No body."},
+    400: {"model": ErrorResponse, "description": "A variable the dataset doesn't have."},
+    404: {"model": ErrorResponse, "description": "The dataset doesn't exist, has no data yet, or is a link dataset."},
+  },
+)
+async def get_latest(dataset_id: int, session: SessionDep, response: Response, variables: Variables = None, if_none_match: IfNoneMatch = None):
+  """
+  Returns the latest valid value of each variable, with its time. For a variable with depth, it's the latest time step with any
+  valid value, with the values at each depth (`null` where that depth had none). For profile datasets, it's the latest cast.
+
+  - **Drafts:** work like any other dataset.
+  - **Link datasets** have no data here (404 with code `link_dataset`).
+
+  **Access:** public.
+  """
+  dataset = await dataset_with_data(session, dataset_id)
+  assert dataset.snapshot_id is not None
+  dataset_variables = list((await session.exec(select(Variable).where(Variable.dataset_id == dataset_id).order_by(col(Variable.id)))).all())
+
+  # the axis of the values besides time: a profile's depths, a timeSeriesProfile's depth, or e.g. a wavelength
+  if dataset.feature_type == FeatureType.profile:
+    try:
+      axis = cast_depth_variable(dataset_variables, await depth_parameter_id(session))
+    except DataError as error:
+      raise ApiError(409, "invalid_variables", f"Dataset {dataset_id}'s variables don't fit a profile: {error}") from None
+    coordinates = [variable for variable in dataset_variables if variable.role in (VariableRole.time, VariableRole.coordinate)]
+    depth = None
+  else:
+    time_variable, axis, depth = time_series_axes(dataset, dataset_variables)
+    coordinates = [variable for variable in (time_variable, axis) if variable is not None]
+  selected = select_variables(dataset_id, [variable for variable in dataset_variables if variable not in coordinates], variables)
+
+  etag = f'"{dataset_id}-v{dataset.version}"'
+  if etag_matches(if_none_match, etag):
+    return Response(status_code=304, headers={"ETag": etag})
+
+  store = snapshot_store(dataset_id, dataset.snapshot_id)
+  if dataset.feature_type == FeatureType.profile:
+    latest = await in_read_pool(read_latest_cast, store, [variable.key for variable in selected], axis.key)
+  else:
+    names = {variable.key: has_axis(variable, axis) for variable in selected}
+    latest = await in_read_pool(read_latest, store, time_variable.key, names, axis.key if axis else None)
+
+  if depth is not None:
+    await cut_to_period_depths(session, dataset_id, latest)
+
+  parameters = await parameter_names(session, selected)
+  body = {
+    "dataset_id": dataset_id,
+    "version": dataset.version,
+    "feature_type": dataset.feature_type,
+    "variables": {
+      variable.key: latest_variable(variable, parameter, latest[variable.key], axis) for variable, parameter in zip(selected, parameters, strict=True)
+    },
+  }
+  response.headers["ETag"] = etag
+  return body
+
+
+async def cut_to_period_depths(session: SessionDep, dataset_id: int, latest: dict[str, Latest | None]) -> None:
+  """Keeps only the depths of the period at the time of each latest value of a timeSeriesProfile."""
+  on_depth = {name: entry for name, entry in latest.items() if entry is not None and entry.axis is not None}
+  if not on_depth:
+    return
+
+  times = [utc_datetime(entry.time) for entry in on_depth.values()]
+  periods = await load_depth_periods(session, dataset_id, min(times), max(times))
+  for name, entry in on_depth.items():
+    assert entry.axis is not None
+    data = merge_depths(Data(times=np.array([entry.time]), axis=entry.axis, values={name: entry.values[np.newaxis]}), periods)
+    latest[name] = Latest(time=entry.time, values=data.values[name][0], axis=data.axis)
+
+
+def latest_variable(variable: Variable, parameter: str, latest: Latest | None, axis: Variable | None) -> dict[str, Any]:
+  """A variable's entry in the latest values: its latest value with its time and its axis, or `null`s if it has no valid value."""
+  entry: dict[str, Any] = {"parameter": parameter, "unit": variable.unit, "time": None, "coordinates": {}, "values": None}
+  if latest is None:
+    return entry
+
+  entry["time"] = utc_datetime(latest.time)
+  entry["values"] = json_values(np.asarray(latest.values))
+  if latest.axis is not None and axis is not None:
+    entry["coordinates"] = {axis.key: {"unit": axis.unit, "values": json_values(latest.axis)}}
+  return entry
+
+
+async def dataset_with_data(session: SessionDep, dataset_id: int) -> Dataset:
+  """The dataset, if it has data to read: 404 if it doesn't exist, is a link dataset or hasn't been built yet."""
+  dataset = await session.get(Dataset, dataset_id)
+  if dataset is None:
+    raise not_found("Dataset", dataset_id)
+  if dataset.kind == DatasetKind.link:
+    raise ApiError(404, "link_dataset", f"Dataset {dataset_id} is a link dataset. Its data is at {dataset.external_url}")
+  if dataset.snapshot_id is None or dataset.time_start is None or dataset.time_end is None:
+    raise ApiError(404, "no_data", f"Dataset {dataset_id} has no data yet. Sync it first.")
+  return dataset
+
+
+def time_series_axes(dataset: Dataset, dataset_variables: list[Variable]) -> tuple[Variable, Variable | None, Variable | None]:
+  """
+  The time variable of a timeSeries or timeSeriesProfile, its second axis (a timeSeriesProfile's depth, or e.g. a wavelength), and
+  that axis again if it's vertical (a depth).
+  """
+  time_variable = next(variable for variable in dataset_variables if variable.role == VariableRole.time)
+  feature_type = dataset.feature_type
+  if feature_type is None:  # e.g. removed after the data was written
+    raise ApiError(409, "no_feature_type", f"Dataset {dataset.id} has no feature_type, so its data can't be read. Set it and sync it again.")
+
+  try:
+    axis = axis_variable(dataset_variables, feature_type)
+  except DataError as error:
+    raise ApiError(409, "invalid_variables", f"Dataset {dataset.id}'s variables don't fit a {feature_type}: {error}") from None
+  return time_variable, axis, depth_variable(dataset_variables, feature_type)
 
 
 async def depth_parameter_id(session: SessionDep) -> int | None:

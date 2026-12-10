@@ -2658,8 +2658,6 @@ paths:
       description: |
         Returns the latest valid value of each variable, with its time. For a variable with depth, it's the latest time step with any valid value, with the values at each depth (`null` where that depth had none). For profile datasets, it's the latest cast.
 
-        Issues never mask values: a value covered by an open problem is still returned, and the issue is listed in `issues`.
-
         - **Drafts:** work like any other dataset.
         - **Link datasets** have no data here (404 with code `link_dataset`).
 
@@ -2696,7 +2694,6 @@ paths:
                             unit: m
                             values: [0.5, 1.0, 1.5]
                         values: [14.2, 14.2, null]
-                    issues: []
                 timeSeries:
                   summary: The latest values of a weather station
                   value:
@@ -2716,7 +2713,6 @@ paths:
                         time: "2024-10-30T09:40:00Z"
                         coordinates: {}
                         values: 3.2
-                    issues: []
         "304":
           $ref: "#/components/responses/NotModified"
         "400":
@@ -5248,7 +5244,7 @@ components:
 
     LatestResponse:
       type: object
-      required: [dataset_id, version, feature_type, variables, issues]
+      required: [dataset_id, version, feature_type, variables]
       properties:
         dataset_id:
           type: integer
@@ -5260,11 +5256,6 @@ components:
           type: object
           additionalProperties:
             $ref: "#/components/schemas/LatestVariable"
-        issues:
-          type: array
-          description: Open issues on the returned variables.
-          items:
-            $ref: "#/components/schemas/IssueSummary"
 
     Profile:
       type: object

@@ -101,4 +101,24 @@ class ProfileRead(SQLModel):
   levels: int = Field(description="Number of samples in the cast.", schema_extra={"examples": [610]})
 
 
+class LatestCoordinate(SQLModel):
+  unit: str | None
+  values: list[Any]
+
+
+class LatestVariable(SQLModel):
+  parameter: str
+  unit: str | None
+  time: datetime | None = Field(description="Time of the latest valid value, or `null` if the variable has none.")
+  coordinates: dict[str, LatestCoordinate] = Field(description="The other coordinates of the values, e.g. depth. Empty for a time series.")
+  values: float | list[float | None] | None = Field(description="A single value for a time series, or one value per depth.")
+
+
+class LatestResponse(SQLModel):
+  dataset_id: int
+  version: int
+  feature_type: FeatureType
+  variables: dict[str, LatestVariable]
+
+
 DataResponse.model_rebuild()  # rebuild the model to ensure that the nested models are properly initialized

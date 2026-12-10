@@ -1,9 +1,12 @@
 from datetime import UTC, datetime
 
 import numpy as np
+import xarray as xr
 
+from app import coverage
 from app.depth_periods import DepthPeriod
-from app.reading import Data, mask_flagged, split_by_depths
+from app.file_reading import PROFILE_TIME, ROW_SIZE, SAMPLE_DIM
+from app.reading import Data, latest_cast_values, latest_values, mask_flagged, split_by_depths
 
 DEPTHS = np.array([0.5, 1.0, 1.5, 2.0])  # the requested depths of the dataset's depth axis
 
@@ -87,3 +90,81 @@ def test_mask_flagged_combines_flags_and_ignores_a_flag_of_another_shape():
   data = Data(times=hours(0, 1), axis=DEPTHS, values={"temperature": temperature, "first": first, "second": second, "on_time": on_time})
   mask_flagged(data.values, {"temperature": ["first", "second", "on_time"]})
   assert np.array_equal(data.values["temperature"], [[0, np.nan, 2, 3], [4, 5, 6, np.nan]], equal_nan=True)
+
+
+NAN = np.nan
+
+
+def test_latest_is_the_last_valid_value_of_each_variable():
+  ds = xr.Dataset(
+    {
+      "temperature": ("time", [1.0, 2.0, 3.0, NAN]),
+      "wind": ("time", [4.0, NAN, NAN, NAN]),
+      "empty": ("time", [NAN, NAN, NAN, NAN]),
+    },
+    coords={"time": hours(0, 1, 2, 3)},
+  )
+  latest = latest_values(ds, "time", {"temperature": False, "wind": False, "empty": False, "added": False})
+
+  assert latest["temperature"].time == hours(2)[0]
+  assert latest["temperature"].values.tolist() == 3.0
+  assert latest["temperature"].axis is None
+  assert latest["wind"].time == hours(0)[0]
+  assert latest["empty"] is None
+  assert latest["added"] is None  # not in the store yet
+
+
+def test_latest_on_an_axis_is_the_last_time_step_with_any_valid_value():
+  temperature = [[1.0, 2.0, 3.0], [4.0, NAN, NAN], [NAN, NAN, NAN]]
+  ds = xr.Dataset(
+    {"temperature": (("time", "depth"), temperature), "surface": ("time", [1.0, 2.0, 3.0])},
+    coords={"time": hours(0, 1, 2), "depth": [0.5, 1.0, 1.5]},
+  )
+  latest = latest_values(ds, "time", {"temperature": True, "surface": False}, "depth")
+
+  assert latest["temperature"].time == hours(1)[0]
+  assert np.array_equal(latest["temperature"].values, [4.0, NAN, NAN], equal_nan=True)
+  assert latest["temperature"].axis.tolist() == [0.5, 1.0, 1.5]
+  assert latest["surface"].time == hours(2)[0]
+  assert latest["surface"].axis is None
+
+
+def test_latest_reads_back_over_several_blocks(monkeypatch):
+  monkeypatch.setattr(coverage, "FIRST_READ_ROWS", 2)
+  values = np.full(100, NAN)
+  values[10] = 7.0
+  ds = xr.Dataset({"temperature": ("time", values)}, coords={"time": np.arange(100).astype("datetime64[h]").astype("datetime64[ns]")})
+  assert latest_values(ds, "time", {"temperature": False})["temperature"].values.tolist() == 7.0
+
+
+def casts(sizes: list[int], **values: list[float]) -> xr.Dataset:
+  """A profile store with casts of `sizes` samples, an hour apart, and the variables `values` on their samples."""
+  samples = sum(sizes)
+  return xr.Dataset(
+    {
+      PROFILE_TIME: ("profile", hours(*range(len(sizes)))),
+      ROW_SIZE: ("profile", sizes),
+      "depth": (SAMPLE_DIM, 0.5 * np.arange(1, samples + 1)),
+      **{name: (SAMPLE_DIM, variable) for name, variable in values.items()},
+    }
+  )
+
+
+def test_latest_cast_is_the_last_cast_for_every_variable():
+  # three casts of 2, 3 and 2 samples. Oxygen has no valid value in the last cast
+  ds = casts([2, 3, 2], temperature=[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, NAN], oxygen=[1.0, 2.0, NAN, 4.0, NAN, NAN, NAN])
+  latest = latest_cast_values(ds, ["temperature", "oxygen", "added"], "depth")
+
+  assert latest["temperature"].time == hours(2)[0]
+  assert np.array_equal(latest["temperature"].values, [6.0, NAN], equal_nan=True)
+  assert latest["temperature"].axis.tolist() == [3.0, 3.5]
+  assert latest["oxygen"] is None  # it has valid values in earlier casts, but not in the latest
+  assert latest["added"] is None  # not in the store yet
+
+
+def test_an_empty_latest_cast_has_no_values():
+  assert latest_cast_values(casts([2, 0], temperature=[1.0, 2.0]), ["temperature"], "depth") == {"temperature": None}
+
+
+def test_no_casts_no_latest_values():
+  assert latest_cast_values(casts([], temperature=[]), ["temperature"], "depth") == {"temperature": None}

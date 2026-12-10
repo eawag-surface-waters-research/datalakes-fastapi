@@ -86,7 +86,7 @@ def _updated_intervals(times: np.ndarray, values: xr.DataArray, stored: list[Int
   they're joined at (they're missing or stale).
   """
   changed = int(np.searchsorted(times, _datetime64(changed_from)))
-  before = _valid_rows_before(values, changed, 2 * NEIGHBOURS + 1)
+  before = valid_rows_before(values, changed, 2 * NEIGHBOURS + 1)
   if len(before) < 2 * NEIGHBOURS + 1:
     return Recomputed(intervals(valid_times(times, values)))  # close to the start of the data: computing everything costs little
 
@@ -102,11 +102,12 @@ def _updated_intervals(times: np.ndarray, values: xr.DataArray, stored: list[Int
   return Recomputed(recomputed, since=join_time)  # replaces the interval that holds the join and those after it
 
 
-def _valid_rows_before(values: xr.DataArray, row: int, count: int) -> np.ndarray:
+def valid_rows_before(values: xr.DataArray, row: int, count: int) -> np.ndarray:
   """The rows of the last `count` valid values before `row`, or all of them if there are fewer. Read backwards, more rows each time."""
   found: list[np.ndarray] = []
   total, end, rows = 0, row, FIRST_READ_ROWS
   max_rows = max(FIRST_READ_ROWS, READ_BYTES // (8 * max(1, int(np.prod(values.shape[1:])))))
+
   while end > 0 and total < count:
     start = max(0, end - rows)
     valid_rows = start + np.flatnonzero(_valid(values[start:end]))

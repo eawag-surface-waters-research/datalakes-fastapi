@@ -516,3 +516,22 @@ async def test_unchanged_cast_answers_304(client, casts):
   etag = f'"{casts.id}-v{casts.version}"'
   response = await get_data(client, casts.id, headers={"If-None-Match": etag}, nearest=TIMES[0])
   assert response.status_code == 304
+
+
+async def get_latest(client, dataset_id: int):
+  return await client.get(f"/datasets/{dataset_id}/latest")
+
+
+async def test_latest_values_are_those_of_the_latest_cast(client, casts):
+  response = await get_latest(client, casts.id)
+  assert response.status_code == 200, response.json()
+  body = response.json()
+  assert body["feature_type"] == "profile"
+  assert body["variables"]["temperature"] == {
+    "parameter": "Test parameter",
+    "unit": "degC",
+    "time": TIMES[3],
+    "coordinates": {"depth": {"unit": "m", "values": [0.5, 3.0]}},
+    "values": [10.0, 5.0],
+  }
+  assert body["variables"]["temperature_qual"]["values"] == [0.0, 1.0]

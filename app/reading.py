@@ -15,6 +15,7 @@ import numpy as np
 import xarray as xr
 from zarr.abc.store import Store
 
+from app.coverage import valid_rows_before
 from app.depth_periods import DepthPeriod
 from app.file_reading import LATITUDE, LONGITUDE, PROFILE_TIME, ROW_SIZE, SAMPLE_DIM
 
@@ -260,6 +261,73 @@ def read_cast_data(store: Store, names: list[str], selection: dict[str, datetime
       size=size,
       values=values,
     )
+
+
+@dataclass
+class Latest:
+  """A variable's latest valid value: the time step (or cast) at which it last had a valid value at any position on its axis."""
+
+  time: np.datetime64  # the time step's time, or the cast's time
+  values: np.ndarray  # the values at that time: 0-dimensional on `(time,)`, one per axis value on `(time, axis)`, one per sample of a cast
+  axis: np.ndarray | None  # the values of the axis (e.g. the depths), or the cast's depths. `None` for a variable on `(time,)` only
+
+
+def read_latest(store: Store, time_name: str, names: dict[str, bool], axis_name: str | None = None) -> dict[str, Latest | None]:
+  """
+  The latest valid value of each of the variables `names` (name -> whether it has the second axis `axis_name`) of a time series store.
+  `None` for a variable without a valid value.
+  """
+  with xr.open_zarr(store, consolidated=False, chunks=None) as ds:
+    return latest_values(ds, time_name, names, axis_name)
+
+
+def latest_values(ds: xr.Dataset, time_name: str, names: dict[str, bool], axis_name: str | None = None) -> dict[str, Latest | None]:
+  times = ds[time_name].values
+  axis = ds[axis_name].values if axis_name is not None else None
+
+  latest: dict[str, Latest | None] = {}
+  for name, has_axis in names.items():
+    row = _last_valid_row(ds, name)
+    latest[name] = None if row is None else Latest(time=times[row], values=ds[name][row].values, axis=axis if has_axis else None)
+  return latest
+
+
+def read_latest_cast(store: Store, names: list[str], depth_name: str) -> dict[str, Latest | None]:
+  """
+  The values of each of the variables `names` in the latest cast of a profile store, with the cast's depths from `depth_name`.
+  `None` for a variable without a valid value in that cast.
+  """
+  with xr.open_zarr(store, consolidated=False, chunks=None) as ds:
+    return latest_cast_values(ds, names, depth_name)
+
+
+def latest_cast_values(ds: xr.Dataset, names: list[str], depth_name: str) -> dict[str, Latest | None]:
+  """`read_latest_cast` on an open dataset."""
+  times, sizes = ds[PROFILE_TIME].values, ds[ROW_SIZE].values.astype("int64")
+  if not len(times):
+    return dict.fromkeys(names)
+
+  samples = slice(int(sizes[:-1].sum()), int(sizes.sum()))  # the samples of the latest cast
+  depths = ds[depth_name][samples].values
+
+  latest: dict[str, Latest | None] = {}
+  for name in names:
+    if name not in ds:
+      latest[name] = None  # a variable added since the data was last written
+      continue
+    values = ds[name][samples].values
+    latest[name] = Latest(time=times[-1], values=values, axis=depths) if np.isfinite(values).any() else None
+
+  return latest
+
+
+def _last_valid_row(ds: xr.Dataset, name: str) -> int | None:
+  """The last row (along the first dimension) of the variable with a valid value. `None` if it has none, or isn't in the store yet."""
+  if name not in ds:
+    return None  # a variable added since the data was last written
+
+  rows = valid_rows_before(ds[name], ds[name].shape[0], 1)
+  return int(rows[-1]) if len(rows) else None
 
 
 def select_samples(cast: CastData, depth_name: str, depth_min: float | None, depth_max: float | None) -> None:

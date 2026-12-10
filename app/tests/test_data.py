@@ -916,3 +916,146 @@ async def test_unknown_format(client, time_series):
   response = await get_data(client, time_series.dataset.id, format="xml")
   assert response.status_code == 422
   assert response.json()["code"] == "validation_error"
+
+
+# The latest values
+
+
+async def get_latest(client, dataset_id: int, headers: dict[str, str] | None = None, **params):
+  return await client.get(f"/datasets/{dataset_id}/latest", params=params, headers=headers)
+
+
+def iso_seconds(time: np.datetime64) -> str:
+  return np.datetime_as_string(time, unit="s") + "Z"
+
+
+def last_valid(values: xr.DataArray) -> xr.DataArray:
+  """The values at the last time step with any valid value."""
+  valid = values.notnull()
+  if values.ndim > 1:
+    valid = valid.any(dim=[dim for dim in values.dims if dim != "time"])
+  return values.isel(time=int(np.flatnonzero(valid.values)[-1]))
+
+
+async def test_latest_values_of_a_time_series(client, time_series):
+  response = await get_latest(client, time_series.dataset.id)
+  assert response.status_code == 200, response.json()
+  body = response.json()
+  assert response.headers["etag"] == f'"{time_series.dataset.id}-v{time_series.dataset.version}"'
+  assert {key: body[key] for key in ("dataset_id", "version", "feature_type")} == {
+    "dataset_id": time_series.dataset.id,
+    "version": time_series.dataset.version,
+    "feature_type": "timeSeries",
+  }
+  assert list(body["variables"]) == ["temperature", "wind_speed", "temperature_qual"]
+
+  for key, source_name in [("temperature", "temp"), ("wind_speed", "ws"), ("temperature_qual", "temp_qual")]:
+    expected = last_valid(time_series.source[source_name])
+    assert body["variables"][key]["time"] == iso_seconds(expected.time.values), key
+    assert body["variables"][key]["coordinates"] == {}
+    assert body["variables"][key]["values"] == float(expected.values)
+
+  assert body["variables"]["temperature"]["parameter"] == "Air temperature"
+  assert body["variables"]["temperature"]["unit"] == "degC"
+
+
+async def test_latest_variables_in_the_order_requested(client, time_series):
+  response = await get_latest(client, time_series.dataset.id, variables="wind_speed,temperature")
+  assert list(response.json()["variables"]) == ["wind_speed", "temperature"]
+
+  response = await get_latest(client, time_series.dataset.id, variables="salinity")
+  assert response.status_code == 400
+  assert response.json() == {
+    "detail": f"Dataset {time_series.dataset.id} has no variable 'salinity'. Variables: temperature, wind_speed, temperature_qual",
+    "code": "unknown_variable",
+  }
+
+
+async def test_latest_of_a_variable_without_a_valid_value(client, session, time_series):
+  await add_variable(session, time_series.dataset, "humidity", "rh", VariableRole.data, unit="%")  # added since the build
+  response = await get_latest(client, time_series.dataset.id, variables="humidity")
+  assert response.json()["variables"]["humidity"] == {
+    "parameter": "Test parameter",
+    "unit": "%",
+    "time": None,
+    "coordinates": {},
+    "values": None,
+  }
+
+
+async def test_latest_of_a_dataset_without_data(client, session):
+  response = await get_latest(client, 999)
+  assert response.status_code == 404
+  assert response.json()["code"] == "not_found"
+
+  link = await add_dataset(session, kind=DatasetKind.link, external_url="https://www.alplakes.eawag.ch/geneva")
+  response = await get_latest(client, link.id)
+  assert response.status_code == 404
+  assert response.json()["code"] == "link_dataset"
+
+  unbuilt = await add_dataset(session, feature_type=FeatureType.time_series)
+  response = await get_latest(client, unbuilt.id)
+  assert response.status_code == 404
+  assert response.json()["code"] == "no_data"
+
+
+async def test_latest_of_an_unchanged_dataset_answers_304(client, time_series):
+  dataset = time_series.dataset
+  response = await get_latest(client, dataset.id, headers={"If-None-Match": f'"{dataset.id}-v{dataset.version}"'})
+  assert response.status_code == 304
+  assert response.content == b""
+
+
+async def test_latest_profile_of_a_thermistor_chain_has_the_depths_of_its_period(client, thermistor_chain):
+  response = await get_latest(client, thermistor_chain.dataset.id)
+  assert response.status_code == 200, response.json()
+  variables = response.json()["variables"]
+
+  expected = last_valid(thermistor_chain.source.temp).sel(depth=DEPTHS_2)
+  assert variables["temperature"]["time"] == iso_seconds(expected.time.values)
+  assert variables["temperature"]["coordinates"] == {"depth": {"unit": "m", "values": DEPTHS_2}}
+  assert variables["temperature"]["values"] == nulls(expected.values)
+  assert variables["temperature_qual"]["coordinates"] == {"depth": {"unit": "m", "values": DEPTHS_2}}
+
+  surface = last_valid(thermistor_chain.source.surfacetemp)
+  assert variables["surface_temperature"]["time"] == iso_seconds(surface.time.values)
+  assert variables["surface_temperature"]["coordinates"] == {}
+  assert variables["surface_temperature"]["values"] == float(surface.values)
+
+
+async def test_latest_profile_in_an_earlier_period_has_its_depths(client, session, tmp_path, filesystem):
+  """The temperatures of the last file are all missing, so the latest profile is in the first period, with its depths."""
+  rng = np.random.default_rng(3)
+  a = profile_netcdf(tmp_path / "a.nc", DEC_31, 288, DEPTHS_1, rng)
+  b = profile_netcdf(tmp_path / "b_full.nc", JAN_3, 144, DEPTHS_2, rng)
+  with xr.open_dataset(b) as ds:
+    without = ds.load()
+  without["temp"][:] = np.nan
+  without.to_netcdf(tmp_path / "b.nc")
+
+  dataset = await add_dataset(session, feature_type=FeatureType.time_series_profile)
+  variables = [
+    await add_variable(session, dataset, "time", "time", VariableRole.time),
+    await add_variable(session, dataset, "depth", "depth", VariableRole.coordinate, unit="m", dimensions=["depth"]),
+    await add_variable(session, dataset, "temperature", "temp", VariableRole.data, unit="degC", dimensions=["time", "depth"]),
+  ]
+  await build(session, dataset, variables, [a, tmp_path / "b.nc"], FeatureType.time_series_profile, ALL_DEPTHS)
+
+  response = await get_latest(client, dataset.id)
+  temperature = response.json()["variables"]["temperature"]
+  expected = last_valid(xr.open_dataset(a).temp)
+  assert temperature["time"] == iso_seconds(expected.time.values)
+  assert temperature["coordinates"] == {"depth": {"unit": "m", "values": DEPTHS_1}}
+  assert temperature["values"] == nulls(expected.values)
+
+
+async def test_latest_spectrum_has_every_wavelength(client, spectrometer: TimeSeries):
+  response = await get_latest(client, spectrometer.dataset.id, variables="rsr,ed")
+  assert response.status_code == 200, response.json()
+  variables = response.json()["variables"]
+
+  expected = last_valid(spectrometer.source.rsr)
+  assert variables["rsr"]["time"] == iso_seconds(expected.time.values)
+  assert variables["rsr"]["coordinates"] == {"wavelength": {"unit": "nm", "values": expected.wavelength.values.tolist()}}
+  assert variables["rsr"]["values"] == nulls(expected.values)
+  assert variables["ed"]["coordinates"] == {}
