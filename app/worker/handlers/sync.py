@@ -15,6 +15,7 @@ from app.worker.build import (
   affected_range,
   check_files,
   depth_parameter_id,
+  load_coverage,
   load_sources,
   load_variables,
   read_coverage,
@@ -165,8 +166,13 @@ async def build(
       await context.log(f"Warning: {warning}")
     await context.log(_describe(changes, "casts" if profile else "time steps"))
 
-    coverage = await asyncio.to_thread(read_coverage, session, variables, feature_type)
-    await context.log(f"Computed the availability: {sum(len(intervals) for intervals in coverage.values())} {'casts' if profile else 'intervals'}")
+    stored = await load_coverage(context, dataset_id, intervals=not profile)
+    coverage = await asyncio.to_thread(read_coverage, session, variables, feature_type, stored, changes.written_from)
+    count = f"{sum(len(recomputed.intervals) for recomputed in coverage.values())} {'casts' if profile else 'intervals'}"
+    if all(recomputed.since is None for recomputed in coverage.values()):
+      await context.log(f"Computed the availability: {count}")
+    else:
+      await context.log(f"Computed the availability again from the changes on: {count}")
 
     snapshot_id = session.commit(f"job {context.job_id}: {changes.mode} ({changes.reason})", metadata={"job_id": context.job_id})
 

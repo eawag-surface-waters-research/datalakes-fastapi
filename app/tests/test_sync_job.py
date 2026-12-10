@@ -1123,3 +1123,29 @@ async def test_a_sync_cleans_up_old_snapshots(worker_engine, make_worker, bucket
   assert "Cleaned up the repository: expired 1 snapshots, deleted " in job.log
   assert commits(dataset_id) == 2  # the empty start and this sync's
   assert (await read_data(worker_engine, dataset_id))["time"].size == 4
+
+
+async def coverage_ids(engine: AsyncEngine, dataset_id: int) -> list[int]:
+  async with AsyncSession(engine) as session:
+    query = select(Coverage.id).where(Coverage.dataset_id == dataset_id).order_by(Coverage.start)
+    return [id for id in (await session.exec(query)).all() if id is not None]
+
+
+async def test_a_sync_replaces_only_the_coverage_from_the_changes_on(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", netcdf(tmp_path, steps=30))
+  bucket.put("b.nc", netcdf(tmp_path, start=START + 86_400, steps=30))
+  dataset_id = await add_dataset(worker_engine, bucket)
+  await add_variables(worker_engine, dataset_id)
+  assert (await sync(worker_engine, make_worker, dataset_id)).status == JobStatus.succeeded
+  first, second = await coverage_ids(worker_engine, dataset_id)
+
+  bucket.put("c.nc", netcdf(tmp_path, start=START + 86_400 + 30 * 600, steps=30))  # goes on where b.nc ends
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  assert "Computed the availability again from the changes on: 1 intervals" in job.log
+
+  ids = await coverage_ids(worker_engine, dataset_id)
+  assert ids[0] == first and ids[1] != second  # a.nc's interval is kept, b.nc's is replaced by one that goes on to c.nc's end
+  assert await coverage(worker_engine, dataset_id) == {
+    "temperature": [(at(START), at(START + 29 * 600)), (at(START + 86_400), at(START + 86_400 + 59 * 600))]
+  }

@@ -3,16 +3,20 @@ When a variable has data: the intervals of a time series' valid values, split at
 
 A gap is a step between two valid times that is longer than `GAP_FACTOR` times the median of the `NEIGHBOURS` steps before and the
 `NEIGHBOURS` steps after it. A few missing values don't split an interval, and neither does a change of sampling rate.
+
+After a write that changed the data from a time on, the coverage before that time is kept and only the rest is computed again:
 """
 
 import warnings
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
 import numpy as np
 import xarray as xr
 from numpy.lib.stride_tricks import sliding_window_view
 
+from app.datastore import _datetime64
 from app.file_reading import PROFILE_TIME, ROW_SIZE
 from app.inspection import utc_datetime
 
@@ -20,29 +24,96 @@ NEIGHBOURS = 10  # steps on each side of a step whose median it's compared with
 GAP_FACTOR = 3  # how many times longer than that median a step must be to be a gap
 READ_BYTES = 64 * 1024 * 1024  # bytes of a variable read from the store at once
 BLOCK = 60_000  # steps whose medians are computed at once to bound memory: each needs 2 * NEIGHBOURS floats
+FIRST_READ_ROWS = 1024  # rows read at first when looking back for the valid times before a change. Doubled until enough are found
+
+type Interval = tuple[datetime, datetime]
 
 
-def time_series_coverage(ds: xr.Dataset, time_key: str, keys: Sequence[str]) -> dict[str, list[tuple[datetime, datetime]]]:
-  """The intervals of each of the variables `keys` of a time series store, on `(time,)` or `(time, axis)`."""
+@dataclass
+class Recomputed:
+  """A variable's coverage computed again: `intervals` replace its stored intervals that end at or after `since`, or all of them without `since`."""
+
+  intervals: list[Interval]
+  since: datetime | None = None
+
+  def applied_to(self, stored: list[Interval]) -> list[Interval]:
+    """The variable's whole coverage, once its `stored` intervals are replaced."""
+    kept = [] if self.since is None else [interval for interval in stored if interval[1] < self.since]
+    return kept + self.intervals
+
+
+def time_series_coverage(
+  ds: xr.Dataset, time_key: str, keys: Sequence[str], stored: dict[str, list[Interval]] | None = None, changed_from: datetime | None = None
+) -> dict[str, Recomputed]:
+  """
+  The intervals of each of the variables `keys` of a time series store, on `(time,)` or `(time, axis)`.
+  With the `stored` intervals of each variable, from before a write that changed the data from `changed_from` on, only the intervals
+  from there on are computed again.
+  """
   times = ds[time_key].values
-  return {key: intervals(valid_times(times, ds[key])) for key in keys}
+  if stored is None or changed_from is None:
+    return {key: Recomputed(intervals(valid_times(times, ds[key]))) for key in keys}
+  return {key: _updated_intervals(times, ds[key], stored.get(key, []), changed_from) for key in keys}
 
 
-def cast_coverage(ds: xr.Dataset, keys: Sequence[str]) -> dict[str, list[tuple[datetime, datetime]]]:
+def cast_coverage(ds: xr.Dataset, keys: Sequence[str], changed_from: datetime | None = None) -> dict[str, Recomputed]:
   """
   The casts of each of the variables `keys` of a profile store, on `obs`, with a valid value in at least one of their samples.
   Each cast is an interval that starts and ends at its time.
+  After a write that changed the casts from `changed_from` on, only those casts are checked again: a cast's coverage depends only on
+  its own samples.
   """
   times = ds[PROFILE_TIME].values
-  ends = np.cumsum(ds[ROW_SIZE].values.astype("int64"))  # a cast's samples end where the next cast's start
-  starts = ends - ds[ROW_SIZE].values.astype("int64")
+  sizes = ds[ROW_SIZE].values.astype("int64")
+  first = 0 if changed_from is None else int(np.searchsorted(times, _datetime64(changed_from)))
+  ends = np.cumsum(sizes)  # a cast's samples end where the next cast's start
+  starts = ends - sizes
+  offset = int(starts[first]) if first < len(times) else int(ends[-1]) if len(ends) else 0  # the first sample read
 
   coverage = {}
   for key in keys:
-    valid_before = np.concatenate(([0], np.cumsum(_valid(ds[key]))))  # valid samples before each sample, and in all of them at the end
-    has_valid = valid_before[ends] > valid_before[starts]  # the cast has a valid sample. An empty cast has none
-    coverage[key] = [(utc_datetime(time), utc_datetime(time)) for time in times[has_valid]]
+    valid = _valid(ds[key][offset:])
+    valid_before = np.concatenate(([0], np.cumsum(valid)))  # valid samples before each sample read, and in all of them at the end
+    has_valid = valid_before[ends[first:] - offset] > valid_before[starts[first:] - offset]  # the cast has a valid sample. An empty cast has none
+    coverage[key] = Recomputed([(utc_datetime(time), utc_datetime(time)) for time in times[first:][has_valid]], changed_from)
   return coverage
+
+
+def _updated_intervals(times: np.ndarray, values: xr.DataArray, stored: list[Interval], changed_from: datetime) -> Recomputed:
+  """
+  The intervals of a variable after a write that changed its data from `changed_from` on, given its `stored` intervals before it.
+  All are computed again if the variable has too few valid times before the change, or if the stored intervals don't hold the time
+  they're joined at (they're missing or stale).
+  """
+  changed = int(np.searchsorted(times, _datetime64(changed_from)))
+  before = _valid_rows_before(values, changed, 2 * NEIGHBOURS + 1)
+  if len(before) < 2 * NEIGHBOURS + 1:
+    return Recomputed(intervals(valid_times(times, values)))  # close to the start of the data: computing everything costs little
+
+  rows = np.concatenate((before, changed + np.flatnonzero(_valid(values[changed:]))))
+  join = NEIGHBOURS  # the valid time from which gap decisions can change, with `NEIGHBOURS` valid times before it for their medians
+  join_time = utc_datetime(times[rows[join]])
+  holding = [interval for interval in stored if interval[0] <= join_time <= interval[1]]
+  if not holding:
+    return Recomputed(intervals(valid_times(times, values)))
+
+  recomputed = intervals(times[rows], first=join)
+  recomputed[0] = (holding[0][0], recomputed[0][1])  # the interval that holds the join starts where the stored one does
+  return Recomputed(recomputed, since=join_time)  # replaces the interval that holds the join and those after it
+
+
+def _valid_rows_before(values: xr.DataArray, row: int, count: int) -> np.ndarray:
+  """The rows of the last `count` valid values before `row`, or all of them if there are fewer. Read backwards, more rows each time."""
+  found: list[np.ndarray] = []
+  total, end, rows = 0, row, FIRST_READ_ROWS
+  max_rows = max(FIRST_READ_ROWS, READ_BYTES // (8 * max(1, int(np.prod(values.shape[1:])))))
+  while end > 0 and total < count:
+    start = max(0, end - rows)
+    valid_rows = start + np.flatnonzero(_valid(values[start:end]))
+    found.insert(0, valid_rows)
+    total += len(valid_rows)
+    end, rows = start, min(rows * 2, max_rows)
+  return np.concatenate(found)[-count:] if found else np.array([], dtype="int64")
 
 
 def valid_times(times: np.ndarray, values: np.ndarray | xr.DataArray) -> np.ndarray:
@@ -63,18 +134,20 @@ def _valid(values: np.ndarray | xr.DataArray) -> np.ndarray:
   return valid
 
 
-def intervals(times: np.ndarray) -> list[tuple[datetime, datetime]]:
+def intervals(times: np.ndarray, first: int = 0) -> list[Interval]:
   """
   The intervals of sorted, unique valid `times` (`datetime64`), split at gaps.
   A single valid time is an interval that starts and ends at it.
+  With `first`, the intervals start at `times[first]`: the times before it only serve for the medians of the steps after it.
   """
   if len(times) == 0:
     return []
 
   steps = np.diff(times.astype("datetime64[ns]").astype("int64")).astype("float64")
   gaps = np.flatnonzero(steps > GAP_FACTOR * neighbour_medians(steps))  # step `i` is between `times[i]` and `times[i + 1]`
+  gaps = gaps[gaps >= first]
 
-  starts = times[np.concatenate(([0], gaps + 1))]
+  starts = times[np.concatenate(([first], gaps + 1))]
   ends = times[np.concatenate((gaps, [len(times) - 1]))]
   return [(utc_datetime(start), utc_datetime(end)) for start, end in zip(starts, ends, strict=True)]
 

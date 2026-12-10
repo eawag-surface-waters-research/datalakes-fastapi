@@ -280,3 +280,22 @@ async def test_rebuild_without_variables_fails(worker_engine, make_worker, bucke
   job = await rebuild(worker_engine, make_worker, dataset_id)
   assert job.status == JobStatus.failed
   assert job.error == f"Dataset {dataset_id} has no variables. Fetch, inspect and create the variables, then rebuild it."
+
+
+async def test_a_sync_updates_the_coverage_as_a_rebuild_computes_it(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", netcdf(tmp_path, steps=30))
+  dataset_id = await add_dataset(worker_engine, bucket)
+  await add_variables(worker_engine, dataset_id)
+  assert (await sync(worker_engine, make_worker, dataset_id)).status == JobStatus.succeeded
+
+  # b.nc goes on where a.nc ends, c.nc comes after a gap
+  bucket.put("b.nc", netcdf(tmp_path, start=START + 30 * 600, steps=30))
+  bucket.put("c.nc", netcdf(tmp_path, start=START + 86_400, steps=30))
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  assert job.result is not None and job.result["write"] == "from"
+  synced = await coverage(worker_engine, dataset_id)
+  assert synced == {"temperature": [(at(START), at(START + 59 * 600)), (at(START + 86_400), at(START + 86_400 + 29 * 600))]}
+
+  assert (await rebuild(worker_engine, make_worker, dataset_id)).status == JobStatus.succeeded
+  assert await coverage(worker_engine, dataset_id) == synced

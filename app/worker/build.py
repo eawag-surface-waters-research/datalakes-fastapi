@@ -12,7 +12,7 @@ from sqlmodel import col, delete, func, insert, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.cast_store import expected_arrays, rewrite_casts, write_casts
-from app.coverage import cast_coverage, time_series_coverage
+from app.coverage import Recomputed, cast_coverage, time_series_coverage
 from app.datastore import SourceFile, Written, array_names, rewrite_region, write
 from app.enums import FeatureType, FileStatus, VariableRole
 from app.file_checks import FileCheck, check_file
@@ -49,6 +49,7 @@ class Update:
 
 
 type CoverageByVariable = dict[int, list[tuple[datetime, datetime]]]  # a dataset's coverage: the intervals of each data variable by its id
+type CoverageUpdate = dict[int, Recomputed]  # what changes in a dataset's coverage, by variable id
 
 
 @dataclass
@@ -270,24 +271,54 @@ def _write_cast_changes(
   return Update(WriteMode.from_time, written, start, "the changed files add, remove or resize casts")
 
 
-def read_coverage(session: Session, variables: list[Variable], feature_type: FeatureType) -> CoverageByVariable:
+async def load_coverage(context: JobContext, dataset_id: int, intervals: bool) -> CoverageByVariable | None:
+  """
+  The dataset's stored coverage, that of the snapshot it points at. `None` if it has none yet: it was built before coverage existed,
+  or it has no valid values. Without `intervals` (a profile's casts don't need them), `{}` if it has some.
+  """
+  async with context.session() as session:
+    if not intervals:
+      exists = (await session.exec(select(Coverage.id).where(Coverage.dataset_id == dataset_id).limit(1))).first()
+      return None if exists is None else {}
+    query = select(Coverage.variable_id, Coverage.start, Coverage.end).where(Coverage.dataset_id == dataset_id)
+    rows = (await session.exec(query.order_by(col(Coverage.variable_id), col(Coverage.start)))).all()
+
+  if not rows:
+    return None
+  coverage: CoverageByVariable = defaultdict(list)
+  for variable_id, start, end in rows:
+    coverage[variable_id].append((start, end))
+  return dict(coverage)
+
+
+def read_coverage(
+  session: Session, variables: list[Variable], feature_type: FeatureType, stored: CoverageByVariable | None, changed_from: datetime | None
+) -> CoverageUpdate:
   """
   The coverage of each data variable in the session's store: the intervals of a time series, or the casts of a profile with a valid value.
   Flags have no coverage.
+  After a write that changed the data from `changed_from` on, only the coverage from there on is computed again, joined to the
+  `stored` coverage before it. Without `changed_from` (everything was written), or without stored coverage, all of it is computed.
   """
+  data_variables = [variable for variable in variables if variable.role == VariableRole.data and variable.id is not None]
   names = array_names(session)
-  data_variables = [variable for variable in variables if variable.role == VariableRole.data and variable.key in names]
-  if not data_variables:
-    return {}  # the store has no data
+  in_store = [variable for variable in data_variables if variable.key in names]
+  coverage: CoverageUpdate = {variable.id: Recomputed([]) for variable in data_variables if variable.id is not None}  # none without data
+  if not in_store:
+    return coverage
 
-  keys = [variable.key for variable in data_variables]
+  keys = [variable.key for variable in in_store]
+  if stored is None:
+    changed_from = None
   ds = xr.open_zarr(session.store, consolidated=False, chunks=None)
   if feature_type == FeatureType.profile:
-    by_key = cast_coverage(ds, keys)
+    by_key = cast_coverage(ds, keys, changed_from)
   else:
-    by_key = time_series_coverage(ds, time_variable(variables).key, keys)
+    stored_by_key = None if stored is None else {variable.key: stored.get(variable.id, []) for variable in in_store if variable.id is not None}
+    by_key = time_series_coverage(ds, time_variable(variables).key, keys, stored_by_key, changed_from)
 
-  return {variable.id: by_key[variable.key] for variable in data_variables if variable.id is not None}
+  coverage.update({variable.id: by_key[variable.key] for variable in in_store if variable.id is not None})
+  return coverage
 
 
 async def switch(
@@ -297,11 +328,11 @@ async def switch(
   snapshot_id: str | None,
   passed: list[str],
   depth_from_index: bool = False,
-  coverage: CoverageByVariable | None = None,
+  coverage: CoverageUpdate | None = None,
 ) -> int:
   """
   In one transaction: points the dataset at the committed snapshot with the extents of its data, increases its `version`,
-  replaces its `coverage` with that of the snapshot and marks the files that passed the checks `ok`.
+  updates its `coverage` to that of the snapshot and marks the files that passed the checks `ok`.
   `built_at` is set if the dataset has data.
   With `depth_from_index` (a profile dataset), the depth extents are the range of its `ok` files' depths in the index, as the store
   only has its casts' samples.
@@ -335,7 +366,7 @@ async def switch(
       version = (await session.exec(statement)).scalar_one()
 
       if coverage is not None:
-        await _replace_coverage(session, dataset_id, coverage)
+        await _update_coverage(session, dataset_id, coverage)
     else:
       version = (await session.exec(select(Dataset.version).where(Dataset.id == dataset_id))).one()
 
@@ -343,12 +374,21 @@ async def switch(
   return version
 
 
-async def _replace_coverage(session: AsyncSession, dataset_id: int, coverage: CoverageByVariable) -> None:
-  await session.exec(delete(Coverage).where(col(Coverage.dataset_id) == dataset_id))
+async def _update_coverage(session: AsyncSession, dataset_id: int, coverage: CoverageUpdate) -> None:
+  """Replaces each variable's stored intervals from the `since` of its `Recomputed` on, or all of them, with the recomputed ones."""
+  if all(recomputed.since is None for recomputed in coverage.values()):
+    await session.exec(delete(Coverage).where(col(Coverage.dataset_id) == dataset_id))  # all of it, in one statement
+  else:
+    for variable_id, recomputed in coverage.items():
+      statement = delete(Coverage).where(col(Coverage.variable_id) == variable_id)
+      if recomputed.since is not None:
+        statement = statement.where(col(Coverage.end) >= recomputed.since)
+      await session.exec(statement)
+
   rows = [
     {"dataset_id": dataset_id, "variable_id": variable_id, "start": start, "end": end}
-    for variable_id, intervals in coverage.items()
-    for start, end in intervals
+    for variable_id, recomputed in coverage.items()
+    for start, end in recomputed.intervals
   ]
 
   for first in range(0, len(rows), COVERAGE_BATCH_SIZE):
