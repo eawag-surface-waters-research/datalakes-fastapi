@@ -42,16 +42,31 @@ def job_accepted_response(type: JobType) -> dict:
   }
 
 
+def link_dataset_error(dataset_id: int, verb: str) -> ApiError:
+  return ApiError(422, "link_dataset", f"Dataset {dataset_id} is a link dataset and can't be {verb}")
+
+
+def no_variables_error(dataset_id: int) -> ApiError:
+  return ApiError(422, "no_variables", f"Dataset {dataset_id} has no variables. Fetch, inspect and create the variables, then rebuild it.")
+
+
+def job_in_progress_error(dataset_id: int, active: Job) -> ApiError:
+  return ApiError(409, "job_in_progress", f"Dataset {dataset_id} already has a job {active.status} (job {active.id})")
+
+
+def active_jobs_query(dataset_ids: list[int]):
+  """The queued and running fetch, sync and rebuild jobs of the datasets, oldest first."""
+  return (
+    select(Job)
+    .where(col(Job.dataset_id).in_(dataset_ids), col(Job.type).in_(EXCLUSIVE_JOB_TYPES), col(Job.status).in_([JobStatus.queued, JobStatus.running]))
+    .order_by(col(Job.id))
+  )
+
+
 async def ensure_no_active_job(session: SessionDep, dataset_id: int) -> None:
   """Raises 409 if a fetch, sync or rebuild of the dataset is queued or running."""
-  active_job_query = (
-    select(Job)
-    .where(Job.dataset_id == dataset_id, col(Job.type).in_(EXCLUSIVE_JOB_TYPES), col(Job.status).in_([JobStatus.queued, JobStatus.running]))
-    .order_by(col(Job.id))
-    .limit(1)
-  )
-  if (active := (await session.exec(active_job_query)).first()) is not None:
-    raise ApiError(409, "job_in_progress", f"Dataset {dataset_id} already has a job {active.status} (job {active.id})")
+  if (active := (await session.exec(active_jobs_query([dataset_id]).limit(1))).first()) is not None:
+    raise job_in_progress_error(dataset_id, active)
 
 
 async def get_data_dataset(session: SessionDep, dataset_id: int, verb: str, lock: bool = False) -> Dataset:
@@ -61,7 +76,7 @@ async def get_data_dataset(session: SessionDep, dataset_id: int, verb: str, lock
   if dataset is None:
     raise not_found("Dataset", dataset_id)
   if dataset.kind == DatasetKind.link:
-    raise ApiError(422, "link_dataset", f"Dataset {dataset_id} is a link dataset and can't be {verb}")
+    raise link_dataset_error(dataset_id, verb)
   return dataset
 
 
@@ -79,7 +94,7 @@ async def get_dataset_with_source(session: SessionDep, dataset_id: int, verb: st
 async def ensure_has_variables(session: SessionDep, dataset_id: int) -> None:
   """Raises 422 if the dataset has no variables"""
   if (await session.exec(select(Variable.id).where(Variable.dataset_id == dataset_id).limit(1))).first() is None:
-    raise ApiError(422, "no_variables", f"Dataset {dataset_id} has no variables. Fetch, inspect and create the variables, then rebuild it.")
+    raise no_variables_error(dataset_id)
 
 
 async def queue_dataset_job(session: SessionDep, dataset_id: int, type: JobType, *, needs_variables: bool = False, needs_source: bool = True) -> Job:

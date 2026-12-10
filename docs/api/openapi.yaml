@@ -3241,7 +3241,7 @@ paths:
         - Set `all` to `true` to rebuild every dataset except link datasets, or list the datasets in `dataset_ids`. Exactly one of the two.
         - A dataset that can't be rebuilt is skipped and listed in the run's `skipped` with the reason: it doesn't exist, is a link dataset, has no variables, or a fetch, sync or rebuild of it is already queued or running. The others are rebuilt all the same. With `all`, link datasets are left out without being listed.
 
-        Only one run at a time.
+        Only one run at a time. To stop a run, use `POST /admin/regenerate/{run_id}/stop`, and to resume it, start a run with the datasets that remain.
 
         **Access:** owner.
       requestBody:
@@ -3261,7 +3261,7 @@ paths:
                   dataset_ids: [123, 124]
       responses:
         "202":
-          description: The run started. Poll its `url`.
+          description: The run started. Poll `GET /admin/regenerate/{run_id}` with its `id` to follow it.
           content:
             application/json:
               schema:
@@ -3280,13 +3280,12 @@ paths:
                 skipped:
                   - dataset_id: 288
                     code: no_variables
-                    detail: Dataset 288 has no variables
+                    detail: Dataset 288 has no variables. Fetch, inspect and create the variables, then rebuild it.
                   - dataset_id: 301
                     code: job_in_progress
                     detail: Dataset 301 already has a job running (job 6102)
                 created_at: "2024-11-02T20:00:00Z"
                 finished_at: null
-                url: /admin/regenerate/7
         "409":
           description: A run is already going.
           content:
@@ -3341,13 +3340,49 @@ paths:
                 skipped:
                   - dataset_id: 288
                     code: no_variables
-                    detail: Dataset 288 has no variables
+                    detail: Dataset 288 has no variables. Fetch, inspect and create the variables, then rebuild it.
                   - dataset_id: 301
                     code: job_in_progress
                     detail: Dataset 301 already has a job running (job 6102)
                 created_at: "2024-11-02T20:00:00Z"
                 finished_at: "2024-11-03T01:42:10Z"
-                url: /admin/regenerate/7
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/regenerate/{run_id}/stop:
+    parameters:
+      - $ref: "#/components/parameters/run_id"
+    post:
+      tags: [Maintenance]
+      operationId: stopRegenerateRun
+      summary: Stop a regenerate run
+      description: |
+        Cancels the run's queued jobs. The running ones are left to finish: cancel them one by one with `POST /jobs/{job_id}/cancel`. Once they have ended, the run is `stopped`. To resume it, start a run with the datasets that remain.
+
+        Stopping a run that has ended changes nothing.
+
+        **Access:** owner.
+      responses:
+        "200":
+          description: The run. Its `status` stays `running` until its running jobs have ended.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegenerateRun"
+              example:
+                id: 7
+                status: running
+                all: true
+                dataset_ids: null
+                total: 410
+                done: 230
+                failed: 0
+                cancelled: 178
+                remaining: 2
+                failures: []
+                skipped: []
+                created_at: "2024-11-02T20:00:00Z"
+                finished_at: null
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -5509,16 +5544,15 @@ components:
           description: Rebuild every dataset except link datasets.
         dataset_ids:
           type: [array, "null"]
-          description: The datasets to rebuild.
+          description: The datasets to rebuild. Duplicates are ignored.
           minItems: 1
-          uniqueItems: true
           items:
             type: integer
 
     RegenerateRun:
       type: object
       description: A run that rebuilds many datasets. Its status and counts come from its `rebuild` jobs.
-      required: [id, status, all, dataset_ids, total, done, failed, cancelled, remaining, failures, skipped, created_at, finished_at, url]
+      required: [id, status, all, dataset_ids, total, done, failed, cancelled, remaining, failures, skipped, created_at, finished_at]
       properties:
         id:
           type: integer
@@ -5583,9 +5617,6 @@ components:
           type: [string, "null"]
           format: date-time
           description: When the run's last job ended, or `null` while it's running. When every dataset was skipped, the time the run started.
-        url:
-          type: string
-          format: uri-reference
 
     DatasetVersion:
       type: object
