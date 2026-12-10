@@ -2817,31 +2817,31 @@ paths:
     get:
       tags: [Availability]
       operationId: getAvailability
-      summary: When a dataset has data
+      summary: When a dataset has data for a variable
       description: |
-        Returns, per variable, when the dataset has valid data. It's computed while the data is built, so it answers without reading the data.
+        Returns when one variable of the dataset has valid data, to show on a timeline where data can be found. It's computed while the data is built, so it answers without reading the data. The shape depends on the dataset's `feature_type`:
 
-        - `resolution=raw`: the periods with valid data, as intervals. Gaps shorter than the dataset's gap threshold are merged, so a few missing values don't split an interval.
-        - `resolution=day`, `month` or `year`: for each period, the share of it covered by those intervals, from 0 to 1. Periods without data are left out. Use this for long timelines.
+        - **`timeSeries` and `timeSeriesProfile`:** `intervals`, the periods with valid data. A time counts when the variable has a valid value there, at any depth. An interval ends at a gap: a step between two valid values that is longer than 3 times the median of the 10 steps before and the 10 steps after it (fewer at the start and end of the data). The median follows the sampling rate, so a few missing values don't split an interval, and neither does a change of sampling rate. Each variable has its own intervals: one that is missing while others go on has a gap there.
+        - **`profile`:** `days`, the days (UTC) with at least one cast with a valid value of the variable.
 
-        Issues, problems and events alike, don't count as gaps. The issues that overlap the request are listed in `issues`, so they can be drawn on the timeline.
+        With `start` and `end`, only the intervals or days that overlap the range are returned; intervals are cut to the range.
+
+        Issues, problems and events alike, don't count as gaps.
 
         - **Drafts:** work like any other dataset.
         - **Link datasets** have no data here (404 with code `link_dataset`).
 
         **Access:** public.
       parameters:
-        - $ref: "#/components/parameters/variables"
-        - $ref: "#/components/parameters/start"
-        - $ref: "#/components/parameters/end"
-        - name: resolution
+        - name: variable
           in: query
-          description: Raw intervals, or the share of each day, month or year with data.
+          required: true
+          description: The data variable, by key. Flags have no availability.
           schema:
             type: string
-            enum: [raw, day, month, year]
-            default: raw
-          example: month
+          example: temperature
+        - $ref: "#/components/parameters/start"
+        - $ref: "#/components/parameters/end"
         - $ref: "#/components/parameters/if_none_match"
       responses:
         "200":
@@ -2856,59 +2856,38 @@ paths:
               schema:
                 $ref: "#/components/schemas/Availability"
               examples:
-                raw:
-                  summary: Raw intervals
+                intervals:
+                  summary: A thermistor chain (timeSeriesProfile)
                   value:
                     dataset_id: 123
                     version: 14
-                    resolution: raw
-                    variables:
-                      temperature:
-                        intervals:
-                          - start: "2019-03-07T00:00:00Z"
-                            end: "2021-07-14T09:20:00Z"
-                            valid_count: 3801312
-                          - start: "2021-08-02T11:00:00Z"
-                            end: "2024-10-29T23:50:00Z"
-                            valid_count: 5372160
-                        periods: null
-                    issues:
-                      - id: 77
-                        category: problem
-                        variable: temperature
-                        start: "2024-06-12T08:00:00Z"
-                        end: "2024-06-20T14:30:00Z"
-                        depth_min: 2.0
-                        depth_max: 3.0
-                        type: sensor_fault
-                        state: resolved
-                month:
-                  summary: Share of each month with data
+                    feature_type: timeSeriesProfile
+                    variable: temperature
+                    intervals:
+                      - start: "2019-03-07T00:00:00Z"
+                        end: "2021-07-14T09:20:00Z"
+                      - start: "2021-08-02T11:00:00Z"
+                        end: "2024-10-29T23:50:00Z"
+                    days: null
+                days:
+                  summary: CTD casts (profile)
                   value:
-                    dataset_id: 123
-                    version: 14
-                    resolution: month
-                    variables:
-                      temperature:
-                        intervals: null
-                        periods:
-                          - start: "2021-06-01T00:00:00Z"
-                            fraction: 1.0
-                          - start: "2021-07-01T00:00:00Z"
-                            fraction: 0.43
-                          - start: "2021-08-01T00:00:00Z"
-                            fraction: 0.97
-                    issues: []
+                    dataset_id: 512
+                    version: 3
+                    feature_type: profile
+                    variable: temperature
+                    intervals: null
+                    days: ["2023-01-17", "2023-02-14", "2023-03-13"]
         "304":
           $ref: "#/components/responses/NotModified"
         "400":
-          description: A variable the dataset doesn't have, or `start` is after `end`.
+          description: A data variable the dataset doesn't have, or `start` is after `end`.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
               example:
-                detail: "Dataset 123 has no variable 'salinity'. Variables: temperature, temperature_qual"
+                detail: "Dataset 123 has no data variable 'salinity'. Data variables: temperature, oxygen"
                 code: unknown_variable
         "404":
           $ref: "#/components/responses/NoData"
@@ -2921,7 +2900,7 @@ paths:
       operationId: searchAvailability
       summary: Which datasets have data in a period and area
       description: |
-        Lists the published datasets with valid data between `start` and `end`, most complete first, with the share of the period they cover. Combine with `bbox`, `site_id` and `parameter` to answer questions such as "which datasets measured water temperature in Lake Geneva in 2023?".
+        Lists the published datasets with valid data between `start` and `end`, by title, with their first and last valid value in the period. For `timeSeries` and `timeSeriesProfile` that's a value inside one of their intervals, for `profile` a cast (see `GET /datasets/{dataset_id}/availability`). Combine with `bbox`, `site_id` and `parameter` to answer questions such as "which datasets measured water temperature in Lake Geneva in 2023?".
 
         Drafts and link datasets are left out: drafts aren't listed, and link datasets have no data here.
 
@@ -2952,7 +2931,7 @@ paths:
           example: 1
         - name: parameter
           in: query
-          description: Only datasets measuring this parameter, and only the variables measuring it count towards `fraction`.
+          description: Only datasets measuring this parameter, and only the variables measuring it count towards `first` and `last`.
           schema:
             type: integer
           example: 5
@@ -2968,15 +2947,14 @@ paths:
               schema:
                 $ref: "#/components/schemas/DatasetAvailabilityList"
               example:
-                - dataset_id: 123
-                  title: LéXPLORE thermistor chain
-                  feature_type: timeSeriesProfile
+                - dataset_id: 512
+                  title: Lake Geneva CTD casts at SHL2
+                  feature_type: profile
                   site_id: 1
-                  latitude: 46.5004
-                  longitude: 6.6588
-                  first: "2023-01-01T00:00:00Z"
-                  last: "2023-12-31T23:50:00Z"
-                  fraction: 0.98
+                  latitude: 46.4525
+                  longitude: 6.5890
+                  first: "2023-01-17T08:40:00Z"
+                  last: "2023-12-12T09:15:00Z"
                   site:
                     id: 1
                     name: Lake Geneva
@@ -2988,15 +2966,14 @@ paths:
                       elevation_m: 372
                       max_depth_m: 309
                       morphology: true
-                - dataset_id: 512
-                  title: Lake Geneva CTD casts at SHL2
-                  feature_type: profile
+                - dataset_id: 123
+                  title: LéXPLORE thermistor chain
+                  feature_type: timeSeriesProfile
                   site_id: 1
-                  latitude: 46.4525
-                  longitude: 6.5890
-                  first: "2023-01-17T08:40:00Z"
-                  last: "2023-12-12T09:15:00Z"
-                  fraction: 0.002
+                  latitude: 46.5004
+                  longitude: 6.6588
+                  first: "2023-01-01T00:00:00Z"
+                  last: "2023-12-31T23:50:00Z"
                   site:
                     id: 1
                     name: Lake Geneva
@@ -5320,8 +5297,8 @@ components:
     # -------------------------------------------------------------------------
     AvailabilityInterval:
       type: object
-      description: A period with valid data, after merging short gaps.
-      required: [start, end, valid_count]
+      description: A period with valid data, ending at a gap longer than 3 times the median of the 10 steps before and the 10 steps after it.
+      required: [start, end]
       properties:
         start:
           type: string
@@ -5329,65 +5306,36 @@ components:
         end:
           type: string
           format: date-time
-        valid_count:
-          type: integer
-          description: Number of valid values in the period (over all depths).
-
-    AvailabilityPeriod:
-      type: object
-      description: A day, month or year with data.
-      required: [start, fraction]
-      properties:
-        start:
-          type: string
-          format: date-time
-          description: Start of the day, month or year.
-        fraction:
-          type: number
-          minimum: 0
-          maximum: 1
-          description: Share of the period covered by intervals with valid data.
-
-    AvailabilityVariable:
-      type: object
-      description: When one variable has data. `intervals` is filled for `resolution=raw`, `periods` otherwise.
-      required: [intervals, periods]
-      properties:
-        intervals:
-          type: [array, "null"]
-          items:
-            $ref: "#/components/schemas/AvailabilityInterval"
-        periods:
-          type: [array, "null"]
-          items:
-            $ref: "#/components/schemas/AvailabilityPeriod"
 
     Availability:
       type: object
-      description: When a dataset has valid data, per variable.
-      required: [dataset_id, version, resolution, variables, issues]
+      description: When one variable of a dataset has valid data. `intervals` is filled for `timeSeries` and `timeSeriesProfile`, `days` for `profile`.
+      required: [dataset_id, version, feature_type, variable, intervals, days]
       properties:
         dataset_id:
           type: integer
         version:
           type: integer
-        resolution:
+        feature_type:
+          $ref: "#/components/schemas/FeatureTypeName"
+        variable:
           type: string
-          enum: [raw, day, month, year]
-        variables:
-          type: object
-          description: Data variables, keyed by their key.
-          additionalProperties:
-            $ref: "#/components/schemas/AvailabilityVariable"
-        issues:
-          type: array
+          description: The variable's key.
+        intervals:
+          type: [array, "null"]
           items:
-            $ref: "#/components/schemas/IssueSummary"
+            $ref: "#/components/schemas/AvailabilityInterval"
+        days:
+          type: [array, "null"]
+          description: The days (UTC) with at least one cast with a valid value of the variable.
+          items:
+            type: string
+            format: date
 
     DatasetAvailability:
       type: object
       description: A dataset with data in the requested period.
-      required: [dataset_id, title, feature_type, site_id, latitude, longitude, first, last, fraction]
+      required: [dataset_id, title, feature_type, site_id, latitude, longitude, first, last]
       properties:
         dataset_id:
           type: integer
@@ -5414,11 +5362,6 @@ components:
           type: string
           format: date-time
           description: Last valid value in the period.
-        fraction:
-          type: number
-          minimum: 0
-          maximum: 1
-          description: Share of the period covered by valid data of any (matching) variable.
 
     DatasetAvailabilityList:
       type: array
