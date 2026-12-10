@@ -10,9 +10,8 @@ from app.sql import enum_type
 
 
 class RegenerateRunBase(SQLModel):
-  dataset_ids: list[int] | None = Field(default=None, sa_type=ARRAY(sa.Integer))
-  only_failed: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
-  sync: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+  dataset_ids: list[int] | None = Field(default=None, sa_type=ARRAY(sa.Integer))  # the datasets asked for, `None` for all
+  skipped: list[dict[str, Any]] = Field(default_factory=list, sa_type=JSONB, sa_column_kwargs={"server_default": sa.text("'[]'::jsonb")})
 
 
 class JobBase(SQLModel):

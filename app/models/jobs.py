@@ -5,23 +5,17 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field
 
-from app.enums import JobStatus, RegenerateRunStatus
+from app.enums import JobStatus
 from app.schemas.jobs import JobBase, RegenerateRunBase
 from app.sql import TIMESTAMPTZ, created_at_field, enum_type
 
 
 class RegenerateRun(RegenerateRunBase, table=True):
-  """A run that rebuilds many datasets"""
+  """A run that rebuilds many datasets. Its status, progress and end are computed from its `rebuild` jobs."""
 
   __tablename__ = "regenerate_runs"  # type: ignore[assignment]
   id: int | None = Field(default=None, primary_key=True)
-  status: RegenerateRunStatus = Field(
-    default=RegenerateRunStatus.running,
-    sa_type=enum_type(RegenerateRunStatus, "regenerate_run_status"),
-    sa_column_kwargs={"server_default": "running"},
-  )
   created_at: datetime | None = created_at_field()
-  finished_at: datetime | None = Field(default=None, sa_type=TIMESTAMPTZ)
 
 
 class Job(JobBase, table=True):

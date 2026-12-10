@@ -3236,12 +3236,12 @@ paths:
       operationId: startRegenerate
       summary: Rebuild many datasets
       description: |
-        Starts a run that rebuilds the data of many datasets from their archived files, e.g. after the Zarr layout changes. Each dataset gets a `rebuild` job in the normal queue.
+        Starts a run that rebuilds the data of many datasets from their archived files, e.g. after the Zarr layout changes. Each dataset gets a `rebuild` job in the normal queue, all of them at once. Each rebuild is strict, as described under `POST /datasets/{dataset_id}/rebuild`.
 
-        - Leave out `dataset_ids` to rebuild all datasets, or list them.
-        - With `only_failed`, only the datasets whose rebuild failed in the previous run are rebuilt.
+        - Set `all` to `true` to rebuild every dataset except link datasets, or list the datasets in `dataset_ids`. Exactly one of the two.
+        - A dataset that can't be rebuilt is skipped and listed in the run's `skipped` with the reason: it doesn't exist, is a link dataset, has no variables, or a fetch, sync or rebuild of it is already queued or running. The others are rebuilt all the same. With `all`, link datasets are left out without being listed.
 
-        Only one run at a time. Cancelling a run's queued jobs stops it, and starting it again with `only_failed` and the remaining datasets resumes it.
+        Only one run at a time.
 
         **Access:** owner.
       requestBody:
@@ -3253,11 +3253,8 @@ paths:
             examples:
               all:
                 summary: All datasets
-                value: {}
-              failed:
-                summary: Only the ones that failed last time
                 value:
-                  only_failed: true
+                  all: true
               some:
                 summary: A few datasets
                 value:
@@ -3272,13 +3269,21 @@ paths:
               example:
                 id: 7
                 status: running
+                all: true
                 dataset_ids: null
-                only_failed: false
-                total: 412
+                total: 410
                 done: 0
                 failed: 0
-                remaining: 412
+                cancelled: 0
+                remaining: 410
                 failures: []
+                skipped:
+                  - dataset_id: 288
+                    code: no_variables
+                    detail: Dataset 288 has no variables
+                  - dataset_id: 301
+                    code: job_in_progress
+                    detail: Dataset 301 already has a job running (job 6102)
                 created_at: "2024-11-02T20:00:00Z"
                 finished_at: null
                 url: /admin/regenerate/7
@@ -3289,7 +3294,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
               example:
-                detail: Regenerate run 6 is still running (230 of 412 done)
+                detail: Regenerate run 6 is still running (230 of 410 done)
                 code: run_in_progress
         "422":
           $ref: "#/components/responses/ValidationError"
@@ -3302,7 +3307,7 @@ paths:
       operationId: getRegenerateRun
       summary: Get a regenerate run's progress
       description: |
-        Returns how many datasets a run has rebuilt, how many failed and how many remain, with the error of each failure.
+        Returns how many datasets a run has rebuilt, how many failed, were cancelled or remain, with the error of each failure and the datasets that were skipped. All of it except `skipped` comes from the run's `rebuild` jobs, so cancelling one of them through `/jobs` counts as well.
 
         **Access:** owner.
       responses:
@@ -3315,22 +3320,31 @@ paths:
               example:
                 id: 7
                 status: finished
+                all: true
                 dataset_ids: null
-                only_failed: false
-                total: 412
-                done: 409
-                failed: 3
+                total: 410
+                done: 408
+                failed: 2
+                cancelled: 0
                 remaining: 0
                 failures:
-                  - dataset_id: 288
+                  - dataset_id: 412
                     job_id: 6120
-                    error: "2 of 41 files have no variable 'temp' (source of 'temperature')"
-                  - dataset_id: 301
-                    job_id: 6131
-                    error: Source archive is empty
+                    error: |-
+                      Nothing was built: 2 of 41 files failed the checks
+                      - 2 of 41 files: no variable 'temp' (source of 'temperature') (e.g. L2_202406.nc)
                   - dataset_id: 455
                     job_id: 6177
-                    error: "L2_CTD_2022.nc has no time variable"
+                    error: |-
+                      Nothing was built: 1 of 12 files failed the checks
+                      - 1 of 12 files: no time variable with CF units (L2_CTD_2022.nc)
+                skipped:
+                  - dataset_id: 288
+                    code: no_variables
+                    detail: Dataset 288 has no variables
+                  - dataset_id: 301
+                    code: job_in_progress
+                    detail: Dataset 301 already has a job running (job 6102)
                 created_at: "2024-11-02T20:00:00Z"
                 finished_at: "2024-11-03T01:42:10Z"
                 url: /admin/regenerate/7
@@ -5487,44 +5501,54 @@ components:
     # -------------------------------------------------------------------------
     RegenerateRequest:
       type: object
+      description: Which datasets to rebuild. Either `all` set to `true`, or `dataset_ids`, not both.
       properties:
-        dataset_ids:
-          type: [array, "null"]
-          description: Datasets to rebuild. Leave it out for all datasets except link datasets.
-          items:
-            type: integer
-        only_failed:
+        all:
           type: boolean
           default: false
-          description: Only rebuild the datasets whose rebuild failed in the previous run.
+          description: Rebuild every dataset except link datasets.
+        dataset_ids:
+          type: [array, "null"]
+          description: The datasets to rebuild.
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: integer
 
     RegenerateRun:
       type: object
-      description: A run that rebuilds many datasets.
-      required: [id, status, dataset_ids, only_failed, total, done, failed, remaining, failures, created_at, finished_at, url]
+      description: A run that rebuilds many datasets. Its status and counts come from its `rebuild` jobs.
+      required: [id, status, all, dataset_ids, total, done, failed, cancelled, remaining, failures, skipped, created_at, finished_at, url]
       properties:
         id:
           type: integer
         status:
           type: string
           enum: [running, finished, stopped]
+          description: "`running` while any of its jobs is queued or running. Then `stopped` if any of them was cancelled, otherwise `finished`."
+        all:
+          type: boolean
+          description: Whether the run rebuilds every dataset.
         dataset_ids:
           type: [array, "null"]
-          description: The datasets asked for, or `null` for all.
+          description: The datasets asked for, or `null` with `all`.
           items:
             type: integer
-        only_failed:
-          type: boolean
         total:
           type: integer
-          description: Number of datasets in the run.
+          description: Number of datasets in the run, without the skipped ones.
         done:
           type: integer
           description: Datasets rebuilt successfully.
         failed:
           type: integer
+          description: Datasets whose rebuild failed.
+        cancelled:
+          type: integer
+          description: Datasets whose rebuild was cancelled.
         remaining:
           type: integer
+          description: Datasets whose rebuild is queued or running.
         failures:
           type: array
           items:
@@ -5537,12 +5561,28 @@ components:
                 type: integer
               error:
                 type: string
+        skipped:
+          type: array
+          description: The datasets that weren't rebuilt, with why.
+          items:
+            type: object
+            required: [dataset_id, code, detail]
+            properties:
+              dataset_id:
+                type: integer
+              code:
+                type: string
+                enum: [not_found, link_dataset, no_variables, job_in_progress]
+                description: The `code` that `POST /datasets/{dataset_id}/rebuild` would have returned.
+              detail:
+                type: string
         created_at:
           type: string
           format: date-time
         finished_at:
           type: [string, "null"]
           format: date-time
+          description: When the run's last job ended, or `null` while it's running. When every dataset was skipped, the time the run started.
         url:
           type: string
           format: uri-reference
