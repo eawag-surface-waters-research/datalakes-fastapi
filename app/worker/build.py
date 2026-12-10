@@ -8,20 +8,23 @@ import numpy as np
 import xarray as xr
 from icechunk import Session
 from pydantic import BaseModel
-from sqlmodel import col, func, select, update
+from sqlmodel import col, delete, func, insert, select, update
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.cast_store import expected_arrays, rewrite_casts, write_casts
+from app.coverage import cast_coverage, time_series_coverage
 from app.datastore import SourceFile, Written, array_names, rewrite_region, write
-from app.enums import FeatureType, FileStatus
+from app.enums import FeatureType, FileStatus, VariableRole
 from app.file_checks import FileCheck, check_file
 from app.file_reading import DEPTH_CF_NAME, PROFILE_TIME, axis_noun, axis_variable, time_variable
-from app.models import Dataset, File, Parameter, Variable
+from app.models import Coverage, Dataset, File, Parameter, Variable
 from app.schemas.variables import VariableCommon
 from app.storage import raw_dir
 from app.worker.context import JobContext, JobError
 
 MAX_GROUPS = 10  # problems listed in a job's error. The rest are counted
 MAX_WARNINGS = 20  # warnings written to a job's log. The rest are counted
+COVERAGE_BATCH_SIZE = 5000  # coverage rows per insert. Postgres only allows 32767 parameters
 
 
 class FailedFile(BaseModel):
@@ -43,6 +46,9 @@ class Update:
   written: Written
   written_from: datetime | None  # where the rewritten data starts. `None` when everything was written
   reason: str  # why it was written this way, for the job log
+
+
+type CoverageByVariable = dict[int, list[tuple[datetime, datetime]]]  # a dataset's coverage: the intervals of each data variable by its id
 
 
 @dataclass
@@ -264,12 +270,38 @@ def _write_cast_changes(
   return Update(WriteMode.from_time, written, start, "the changed files add, remove or resize casts")
 
 
+def read_coverage(session: Session, variables: list[Variable], feature_type: FeatureType) -> CoverageByVariable:
+  """
+  The coverage of each data variable in the session's store: the intervals of a time series, or the casts of a profile with a valid value.
+  Flags have no coverage.
+  """
+  names = array_names(session)
+  data_variables = [variable for variable in variables if variable.role == VariableRole.data and variable.key in names]
+  if not data_variables:
+    return {}  # the store has no data
+
+  keys = [variable.key for variable in data_variables]
+  ds = xr.open_zarr(session.store, consolidated=False, chunks=None)
+  if feature_type == FeatureType.profile:
+    by_key = cast_coverage(ds, keys)
+  else:
+    by_key = time_series_coverage(ds, time_variable(variables).key, keys)
+
+  return {variable.id: by_key[variable.key] for variable in data_variables if variable.id is not None}
+
+
 async def switch(
-  context: JobContext, dataset_id: int, changes: Update | None, snapshot_id: str | None, passed: list[str], depth_from_index: bool = False
+  context: JobContext,
+  dataset_id: int,
+  changes: Update | None,
+  snapshot_id: str | None,
+  passed: list[str],
+  depth_from_index: bool = False,
+  coverage: CoverageByVariable | None = None,
 ) -> int:
   """
-  In one transaction: points the dataset at the committed snapshot with the extents of its data, increases its `version` and
-  marks the files that passed the checks `ok`.
+  In one transaction: points the dataset at the committed snapshot with the extents of its data, increases its `version`,
+  replaces its `coverage` with that of the snapshot and marks the files that passed the checks `ok`.
   `built_at` is set if the dataset has data.
   With `depth_from_index` (a profile dataset), the depth extents are the range of its `ok` files' depths in the index, as the store
   only has its casts' samples.
@@ -301,11 +333,26 @@ async def switch(
 
       statement = update(Dataset).where(col(Dataset.id) == dataset_id).values(**values).returning(col(Dataset.version))
       version = (await session.exec(statement)).scalar_one()
+
+      if coverage is not None:
+        await _replace_coverage(session, dataset_id, coverage)
     else:
       version = (await session.exec(select(Dataset.version).where(Dataset.id == dataset_id))).one()
 
     await session.commit()
   return version
+
+
+async def _replace_coverage(session: AsyncSession, dataset_id: int, coverage: CoverageByVariable) -> None:
+  await session.exec(delete(Coverage).where(col(Coverage.dataset_id) == dataset_id))
+  rows = [
+    {"dataset_id": dataset_id, "variable_id": variable_id, "start": start, "end": end}
+    for variable_id, intervals in coverage.items()
+    for start, end in intervals
+  ]
+
+  for first in range(0, len(rows), COVERAGE_BATCH_SIZE):
+    await session.exec(insert(Coverage).values(rows[first : first + COVERAGE_BATCH_SIZE]))
 
 
 def _axis_values(store_axis: np.ndarray | None, checked: Checked) -> np.ndarray:

@@ -17,6 +17,7 @@ from app.worker.build import (
   depth_parameter_id,
   load_sources,
   load_variables,
+  read_coverage,
   switch,
   write_changes,
 )
@@ -157,16 +158,21 @@ async def build(
     raise JobError(f"Nothing was written: {error}", result=result) from None
   await context.progress(1)
 
-  # 5. Commit
-  snapshot_id = None
+  # 5. Compute when each data variable has data, and commit
+  snapshot_id = coverage = None
   if changes is not None and session.has_uncommitted_changes:
     for warning in changes.written.warnings:
       await context.log(f"Warning: {warning}")
     await context.log(_describe(changes, "casts" if profile else "time steps"))
+
+    coverage = await asyncio.to_thread(read_coverage, session, variables, feature_type)
+    await context.log(f"Computed the availability: {sum(len(intervals) for intervals in coverage.values())} {'casts' if profile else 'intervals'}")
+
     snapshot_id = session.commit(f"job {context.job_id}: {changes.mode} ({changes.reason})", metadata={"job_id": context.job_id})
 
-  # 6. In one transaction: switch to the new snapshot, recompute the time and depth extents, increase the `version`, and mark the written files `ok`.
-  result.version = await switch(context, dataset_id, changes, snapshot_id, checked.passed, depth_from_index=profile)
+  # 6. In one transaction: switch to the new snapshot, recompute the time and depth extents, increase the `version`, replace the coverage
+  # and mark the written files `ok`.
+  result.version = await switch(context, dataset_id, changes, snapshot_id, checked.passed, depth_from_index=profile, coverage=coverage)
   if snapshot_id is not None and changes is not None:
     result.write, result.written_from, result.snapshot_id = changes.mode, changes.written_from, snapshot_id
     await context.log(f"Switched to the new data, the dataset's version is now {result.version}")

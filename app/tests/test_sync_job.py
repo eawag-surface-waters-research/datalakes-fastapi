@@ -12,7 +12,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app import repos
 from app.enums import FeatureType, FileStatus, JobStatus, JobType, VariableRole
-from app.models import Dataset, Job, Parameter, Source, Variable
+from app.models import Coverage, Dataset, Job, Parameter, Source, Variable
 from app.repos import BRANCH, open_repo, snapshot_store
 from app.storage import repo_dir
 from app.tests import TEST_PARAMETER_ID
@@ -103,6 +103,21 @@ async def read_data(engine: AsyncEngine, dataset_id: int) -> xr.Dataset:
   return xr.open_zarr(snapshot_store(dataset_id, dataset.snapshot_id), consolidated=False, chunks=None).load()
 
 
+async def coverage(engine: AsyncEngine, dataset_id: int) -> dict[str, list[tuple[datetime, datetime]]]:
+  """The dataset's coverage: the intervals of each variable, by its key."""
+  async with AsyncSession(engine) as session:
+    query = select(Variable.key, Coverage.start, Coverage.end).join(Variable).where(Coverage.dataset_id == dataset_id)
+    rows = (await session.exec(query.order_by(Variable.key, Coverage.start))).all()
+  by_key: dict[str, list[tuple[datetime, datetime]]] = {}
+  for key, start, end in rows:
+    by_key.setdefault(key, []).append((start, end))
+  return by_key
+
+
+def at(seconds: int) -> datetime:
+  return datetime.fromtimestamp(seconds, UTC)
+
+
 def commits(dataset_id: int) -> int:
   """The number of snapshots on the repository's branch, including the empty one it starts with. 0 without a repository."""
   repo = open_repo(dataset_id)
@@ -135,7 +150,8 @@ async def test_sync_writes_the_data(worker_engine, make_worker, bucket, filesyst
   assert job.log.startswith("Listing the source\n")
   assert "Checking 2 archived files against 2 variables" in job.log
   assert job.log.endswith(
-    "Writing the data\nWrote all data, 4 time steps, as the dataset has never been built\nSwitched to the new data, the dataset's version is now 2"
+    "Writing the data\nWrote all data, 4 time steps, as the dataset has never been built\nComputed the availability: 2 intervals\n"
+    "Switched to the new data, the dataset's version is now 2"
   )
   assert set(archive_paths(filesystem, dataset_id)) == {"a.nc", "b.nc"}
 
@@ -157,6 +173,8 @@ async def test_sync_writes_the_data(worker_engine, make_worker, bucket, filesyst
     2,
   )
   assert open_repo(dataset_id).lookup_snapshot(dataset.snapshot_id).metadata == {"job_id": job.id}
+  # a day between the files is a gap
+  assert await coverage(worker_engine, dataset_id) == {"temperature": [(at(START), at(START + 600)), (at(START + 86_400), at(START + 86_400 + 600))]}
 
 
 async def test_sync_warns_about_unused_variables(worker_engine, make_worker, bucket, filesystem, tmp_path):
@@ -426,6 +444,7 @@ async def test_removing_a_file_removes_its_data(worker_engine, make_worker, buck
   assert (await read_data(worker_engine, dataset_id))["time"].size == 2
   dataset = await get_dataset(worker_engine, dataset_id)
   assert dataset.time_start == datetime(2024, 3, 9, 16, tzinfo=UTC)  # the extent shrinks
+  assert await coverage(worker_engine, dataset_id) == {"temperature": [(at(START_2024), at(START_2024 + 600))]}  # and the coverage
 
 
 async def test_changed_file_moving_to_another_year(worker_engine, make_worker, bucket, filesystem, tmp_path):
@@ -690,6 +709,7 @@ async def test_sync_writes_the_casts_of_a_profile_dataset(worker_engine, make_wo
   dataset = await get_dataset(worker_engine, dataset_id)
   assert (dataset.time_start, dataset.time_end) == (datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC), datetime(2023, 11, 15, 22, 13, 20, tzinfo=UTC))
   assert (dataset.depth_min, dataset.depth_max) == (0.4, 2.0)  # from the file index
+  assert await coverage(worker_engine, dataset_id) == {"temperature": [(at(START), at(START)), (at(START + 86_400), at(START + 86_400))]}
   files = await index(worker_engine, dataset_id)
   assert {path: (file.status, file.depth_min, file.depth_max, file.depths) for path, file in files.items()} == {
     "a.nc": (FileStatus.ok, 0.5, 1.5, None),
@@ -753,6 +773,17 @@ async def test_removing_a_cast_removes_its_samples(worker_engine, make_worker, b
   assert data["temperature"].values.tolist() == [5.0, 5.0, 7.0]
   dataset = await get_dataset(worker_engine, dataset_id)
   assert (dataset.depth_min, dataset.depth_max) == (0.5, 1.0)  # the extents shrink
+  assert await coverage(worker_engine, dataset_id) == {"temperature": [(at(START), at(START)), (at(START + 2 * 86_400), at(START + 2 * 86_400))]}
+
+
+async def test_a_cast_without_valid_values_has_no_coverage(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", cast_netcdf(tmp_path, START, [0.5, 1.0]))
+  bucket.put("b.nc", cast_netcdf(tmp_path, START + 86_400, [0.5, 1.0], value=np.nan))
+  dataset_id = await add_casts(worker_engine, bucket)
+
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  assert await coverage(worker_engine, dataset_id) == {"temperature": [(at(START), at(START))]}
 
 
 async def test_new_profile_dataset_fails_on_one_bad_cast(worker_engine, make_worker, bucket, filesystem, tmp_path):
@@ -815,6 +846,19 @@ async def add_chain(engine: AsyncEngine, bucket) -> int:
     )
     await session.commit()
   return dataset_id
+
+
+async def test_a_variable_missing_at_every_depth_has_a_gap(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  middle, last = START + 30 * 600, START + 60 * 600
+  bucket.put("a.nc", chain_netcdf(tmp_path, START, FIRST, steps=30))
+  bucket.put("b.nc", chain_netcdf(tmp_path, middle, FIRST, steps=30, value=np.nan))  # the time steps go on, the values don't
+  bucket.put("c.nc", chain_netcdf(tmp_path, last, FIRST, steps=30))
+  dataset_id = await add_chain(worker_engine, bucket)
+
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  assert (await read_data(worker_engine, dataset_id))["time"].size == 90
+  assert await coverage(worker_engine, dataset_id) == {"temperature": [(at(START), at(middle - 600)), (at(last), at(last + 29 * 600))]}
 
 
 FIRST = [0.25, 0.5, 1.0]  # the depths of a first deployment

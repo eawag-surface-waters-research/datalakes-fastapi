@@ -1,8 +1,10 @@
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
+import xarray as xr
 
-from app.coverage import BLOCK, intervals, neighbour_medians, valid_times
+from app import coverage
+from app.coverage import BLOCK, cast_coverage, intervals, neighbour_medians, time_series_coverage, valid_times
 
 START = np.datetime64("2024-01-01T00:00", "ns")
 
@@ -88,3 +90,36 @@ def test_a_time_is_valid_with_a_value_at_any_depth():
 def test_intervals_are_utc():
   assert intervals(every(10, 1))[0][0] == datetime(2024, 1, 1, tzinfo=UTC)
   assert intervals(every(10, 2))[0][1] - intervals(every(10, 2))[0][0] == timedelta(minutes=10)
+
+
+def test_valid_times_are_read_in_blocks(monkeypatch):
+  monkeypatch.setattr(coverage, "READ_BYTES", 16)  # one row of two depths at a time
+  times = every(10, 5)
+  values = np.array([[np.nan, 1.0], [np.nan, np.nan], [2.0, np.nan], [np.nan, np.nan], [3.0, 3.0]])
+  assert valid_times(times, xr.DataArray(values)).tolist() == times[[0, 2, 4]].tolist()
+
+
+def test_time_series_coverage_has_the_intervals_of_each_variable():
+  times = every(10, 100)
+  temperature = np.full((100, 2), 5.0)
+  temperature[40:60] = np.nan  # missing at every depth
+  oxygen = np.full(100, 8.0)
+  ds = xr.Dataset({"temperature": (("time", "depth"), temperature), "oxygen": ("time", oxygen)}, coords={"time": times, "depth": [1.0, 2.0]})
+
+  assert time_series_coverage(ds, "time", ["temperature", "oxygen"]) == {
+    "temperature": [(at(times[0]), at(times[39])), (at(times[60]), at(times[99]))],
+    "oxygen": [(at(times[0]), at(times[99]))],
+  }
+
+
+def test_cast_coverage_has_the_casts_with_a_valid_value():
+  times = every(60 * 24, 4)
+  # four casts of 2, 0, 3 and 1 samples: the second is empty and the fourth has no valid value
+  ds = xr.Dataset(
+    {
+      "profile_time": ("profile", times),
+      "row_size": ("profile", [2, 0, 3, 1]),
+      "temperature": ("obs", [5.0, np.nan, np.nan, np.nan, 6.0, np.nan]),
+    }
+  )
+  assert cast_coverage(ds, ["temperature"]) == {"temperature": [(at(times[0]), at(times[0])), (at(times[2]), at(times[2]))]}

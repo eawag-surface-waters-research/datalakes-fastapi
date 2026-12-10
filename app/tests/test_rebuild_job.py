@@ -22,9 +22,11 @@ from app.tests.test_sync_job import (
   add_casts,
   add_chain,
   add_variables,
+  at,
   cast_netcdf,
   chain_netcdf,
   commits,
+  coverage,
   get_dataset,
   mark_built,
   netcdf,
@@ -240,6 +242,7 @@ async def test_rebuild_writes_the_casts_of_a_profile_dataset(worker_engine, make
   xr.testing.assert_identical(await read_data(worker_engine, dataset_id), first)
   dataset = await get_dataset(worker_engine, dataset_id)
   assert (dataset.depth_min, dataset.depth_max, dataset.version) == (0.4, 2.0, 3)
+  assert await coverage(worker_engine, dataset_id) == {"temperature": [(at(START), at(START)), (at(START + 86_400), at(START + 86_400))]}  # replaced
 
 
 async def test_failed_rebuild_keeps_the_current_data(worker_engine, make_worker, bucket, filesystem, tmp_path):
