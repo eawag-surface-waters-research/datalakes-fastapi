@@ -1,9 +1,10 @@
 from datetime import UTC, datetime
 
 import pytest
+from sqlmodel import select
 
 from app.enums import DatasetKind, DatasetStatus, FeatureType, VariableRole
-from app.models import Coverage, Dataset, Variable
+from app.models import Coverage, Dataset, Parameter, Site, SiteType, Variable
 from app.tests import TEST_PARAMETER_ID
 
 
@@ -12,15 +13,17 @@ def at(day: int, hour: int = 0) -> datetime:
 
 
 async def add_dataset(session, **values) -> Dataset:
-  dataset = Dataset(title="Thermistor chain", status=DatasetStatus.published, **values)
+  dataset = Dataset(**({"title": "Thermistor chain", "status": DatasetStatus.published} | values))
   session.add(dataset)
   await session.commit()
   await session.refresh(dataset)
   return dataset
 
 
-async def add_variable(session, dataset: Dataset, key: str, role: VariableRole = VariableRole.data, **values) -> Variable:
-  variable = Variable(dataset_id=dataset.id, parameter_id=TEST_PARAMETER_ID, key=key, source_name=key, role=role, dimensions=["time"], **values)
+async def add_variable(
+  session, dataset: Dataset, key: str, role: VariableRole = VariableRole.data, parameter: int = TEST_PARAMETER_ID, **values
+) -> Variable:
+  variable = Variable(dataset_id=dataset.id, parameter_id=parameter, key=key, source_name=key, role=role, dimensions=["time"], **values)
   session.add(variable)
   await session.commit()
   await session.refresh(variable)
@@ -174,3 +177,103 @@ async def test_unchanged_dataset_answers_304(client, chain):
 
   response = await get_availability(client, chain.id, headers={"If-None-Match": f'"{chain.id}-v13"'}, variable="temperature")
   assert response.status_code == 200
+
+
+# which datasets have data in a period and area
+
+LAKE_GENEVA = {"id": 1, "name": "Lake Geneva", "type": "lake", "geometry": {"type": "Point", "coordinates": [6.5, 46.45]}, "properties": {}}
+
+
+@pytest.fixture
+async def catalogue(session) -> dict[str, Dataset]:
+  """
+  A thermistor chain and CTD casts in Lake Geneva, a weather station in Zurich, a draft and a link dataset, with their coverage.
+  The chain measures temperature and oxygen, another parameter.
+  """
+  session.add(SiteType(name="lake"))
+  await session.flush()
+  session.add(Site(id=1, name="Lake Geneva", type="lake", geometry=LAKE_GENEVA["geometry"], properties={}))
+  oxygen_parameter = Parameter(key="oxygen", displayname="Oxygen")
+  session.add(oxygen_parameter)
+  await session.commit()
+
+  located = {"site_id": 1, "latitude": 46.5, "longitude": 6.66}
+  chain = await add_dataset(session, title="LéXPLORE chain", feature_type=FeatureType.time_series_profile, snapshot_id="s", **located)
+  await add_coverage(session, await add_variable(session, chain, "temperature"), INTERVALS)
+  await add_coverage(session, await add_variable(session, chain, "oxygen", parameter=oxygen_parameter.id), [(at(5), at(9))])
+
+  ctd = await add_dataset(session, title="CTD casts", feature_type=FeatureType.profile, snapshot_id="s", **located)
+  await add_coverage(session, await add_variable(session, ctd, "temperature"), [(at(2, 8), at(2, 8)), (at(10, 9), at(10, 9))])
+
+  station = await add_dataset(session, title="Zurich station", feature_type=FeatureType.time_series, snapshot_id="s", latitude=47.37, longitude=8.54)
+  await add_coverage(session, await add_variable(session, station, "temperature"), [(at(4), at(30))])
+
+  draft = await add_dataset(session, title="Draft chain", feature_type=FeatureType.time_series, snapshot_id="s", status=DatasetStatus.draft)
+  await add_coverage(session, await add_variable(session, draft, "temperature"), [(at(1), at(30))])
+  await add_dataset(session, title="Alplakes", kind=DatasetKind.link, external_url="https://www.alplakes.eawag.ch/geneva", **located)
+  return {"chain": chain, "ctd": ctd, "station": station}
+
+
+def listed(dataset: Dataset, first: datetime, last: datetime, site: dict | None = None) -> dict:
+  return {
+    "dataset_id": dataset.id,
+    "title": dataset.title,
+    "feature_type": dataset.feature_type,
+    "site_id": dataset.site_id,
+    "latitude": dataset.latitude,
+    "longitude": dataset.longitude,
+    "first": iso(first),
+    "last": iso(last),
+    "site": site,
+  }
+
+
+async def search(client, **params) -> list[dict]:
+  response = await client.get("/availability", params=params)
+  assert response.status_code == 200, response.text
+  return response.json()
+
+
+async def test_datasets_with_data_in_the_period_by_title(client, catalogue):
+  chain, ctd, station = catalogue["chain"], catalogue["ctd"], catalogue["station"]
+  assert await search(client, start="2024-03-01", end="2024-03-31") == [
+    listed(ctd, at(2, 8), at(10, 9), LAKE_GENEVA),
+    listed(chain, at(1), at(25, 6), LAKE_GENEVA),  # over both of its variables
+    listed(station, at(4), at(30)),
+  ]
+
+
+async def test_first_and_last_are_cut_to_the_period(client, catalogue):
+  chain, ctd, station = catalogue["chain"], catalogue["ctd"], catalogue["station"]
+  assert await search(client, start="2024-03-02T12:00:00Z", end="2024-03-08T00:00:00Z") == [
+    listed(chain, at(2, 12), at(8), LAKE_GENEVA),
+    listed(station, at(4), at(8)),
+  ]  # the casts are on the 2nd at 8:00 and on the 10th, outside the period
+
+  # between two of the chain's intervals, and after its oxygen
+  assert [dataset["dataset_id"] for dataset in await search(client, start="2024-03-10", end="2024-03-19")] == [ctd.id, station.id]
+
+
+async def test_only_the_variables_of_the_parameter_count(client, catalogue, session):
+  oxygen = (await session.exec(select(Parameter).where(Parameter.key == "oxygen"))).one()
+  assert await search(client, start="2024-03-01", end="2024-03-31", parameter=oxygen.id) == [listed(catalogue["chain"], at(5), at(9), LAKE_GENEVA)]
+
+
+async def test_datasets_at_a_site_or_in_a_box(client, catalogue):
+  chain, ctd, station = catalogue["chain"], catalogue["ctd"], catalogue["station"]
+  period = {"start": "2024-03-01", "end": "2024-03-31"}
+  assert [dataset["dataset_id"] for dataset in await search(client, **period, site_id=1)] == [ctd.id, chain.id]
+  assert [dataset["dataset_id"] for dataset in await search(client, **period, bbox="8.0,47.0,9.0,48.0")] == [station.id]
+
+
+async def test_without_expand_only_the_site_id(client, catalogue):
+  datasets = await search(client, start="2024-03-01", end="2024-03-31", expand="false")
+  assert all("site" not in dataset for dataset in datasets)
+  assert datasets[0]["site_id"] == 1
+
+
+async def test_start_and_end_are_required(client, catalogue):
+  assert (await client.get("/availability", params={"start": "2024-03-01"})).status_code == 422
+  response = await client.get("/availability", params={"start": "2024-03-31", "end": "2024-03-01"})
+  assert response.status_code == 400
+  assert response.json()["code"] == "invalid_time_range"

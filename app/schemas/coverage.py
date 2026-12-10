@@ -3,6 +3,7 @@ from datetime import date, datetime
 from sqlmodel import Field, SQLModel
 
 from app.enums import FeatureType
+from app.schemas.sites import SiteRead
 from app.sql import TIMESTAMPTZ
 
 
@@ -27,3 +28,17 @@ class AvailabilityRead(SQLModel):
   variable: str = Field(description="The variable's key.", schema_extra={"examples": ["temperature"]})
   intervals: list[AvailabilityInterval] | None
   days: list[date] | None = Field(description="The days (UTC) with at least one cast with a valid value of the variable.")
+
+
+class DatasetAvailabilityRead(SQLModel):
+  """A dataset with data in the requested period."""
+
+  dataset_id: int
+  title: str | None
+  feature_type: FeatureType
+  site_id: int | None
+  latitude: float | None
+  longitude: float | None
+  first: datetime = Field(description="First valid value in the period.")
+  last: datetime = Field(description="Last valid value in the period.")
+  site: SiteRead | None = Field(default=None, description="The site of `site_id`, or `null`. Only with `expand=true`.")
