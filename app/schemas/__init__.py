@@ -7,7 +7,7 @@ from app.schemas.inspect import InspectRequest
 from app.schemas.issues import IssueBase
 from app.schemas.jobs import JobBase, JobRead, RegenerateRunBase
 from app.schemas.maintenance import CatalogueVersionBase, SyncTokenBase
-from app.schemas.sites import SiteBase, SiteRead
+from app.schemas.sites import SiteBase, SiteCreate, SiteRead, SiteUpdate
 from app.schemas.sources import SourceBase, SourceEntry, SourceRead, SourceTestResult, SourceType, SourceTypeOption
 from app.schemas.variables import VariableBase, VariableCreate, VariableRead, VariableUpdate
 from app.schemas.vocabularies import (
@@ -47,8 +47,10 @@ __all__ = [
   "PersonRead",
   "RegenerateRunBase",
   "SiteBase",
+  "SiteCreate",
   "SiteRead",
   "SiteTypeBase",
+  "SiteUpdate",
   "SourceBase",
   "SourceEntry",
   "SourceRead",
