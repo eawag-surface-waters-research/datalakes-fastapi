@@ -13,7 +13,7 @@ info:
 
     - JSON with `snake_case` field names.
     - Times are ISO 8601 in UTC, e.g. `2024-03-01T00:00:00Z`. Query parameters accept a date (`2024-03-01`) or a full timestamp.
-    - Datasets are identified by their integer `id`. Collections can also be addressed by their URL-safe `slug`.
+    - Datasets are identified by their integer `id`.
 
     ### References
 
@@ -142,10 +142,10 @@ paths:
           example: 5
         - name: collection
           in: query
-          description: Only datasets in this collection, by ID or slug.
+          description: Only datasets in this collection (a collection ID).
           schema:
-            type: string
-          example: lexplore
+            type: integer
+          example: 2
         - name: feature_type
           in: query
           description: Only datasets of this feature type.
@@ -1119,7 +1119,6 @@ paths:
                 $ref: "#/components/schemas/CollectionList"
               example:
                 - id: 1
-                  slug: datalakes
                   name: Datalakes
                   description: Datasets collected and published by the Datalakes project.
                   link: https://www.eawag.ch/en/department/siam/projects/datalakes/
@@ -1130,7 +1129,6 @@ paths:
                   dataset_count: 54
                   site: null
                 - id: 2
-                  slug: lexplore
                   name: LéXPLORE
                   description: Floating platform for research on Lake Geneva.
                   link: https://wp.unil.ch/lexplore/
@@ -1171,7 +1169,6 @@ paths:
             schema:
               $ref: "#/components/schemas/CollectionCreate"
             example:
-              slug: lexplore
               name: LéXPLORE
               description: Floating platform for research on Lake Geneva.
               link: https://wp.unil.ch/lexplore/
@@ -1192,7 +1189,6 @@ paths:
                 $ref: "#/components/schemas/CollectionDetail"
               example:
                 id: 2
-                slug: lexplore
                 name: LéXPLORE
                 description: Floating platform for research on Lake Geneva.
                 link: https://wp.unil.ch/lexplore/
@@ -1206,21 +1202,12 @@ paths:
                   in_operation_since: 2019
                 dataset_count: 0
                 datasets: []
-        "409":
-          description: Another collection already has this slug.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-              example:
-                detail: A collection with slug 'lexplore' already exists
-                code: already_exists
         "422":
           $ref: "#/components/responses/ValidationError"
 
-  /collections/{collection_id_or_slug}:
+  /collections/{collection_id}:
     parameters:
-      - $ref: "#/components/parameters/collection_id_or_slug"
+      - $ref: "#/components/parameters/collection_id"
     get:
       tags: [Collections]
       operationId: getCollection
@@ -1248,7 +1235,7 @@ paths:
       operationId: updateCollection
       summary: Update a collection
       description: |
-        Only the fields sent are changed. `properties` is replaced as a whole. Changing the slug breaks links that use the old one.
+        Only the fields sent are changed. `properties` is replaced as a whole. Increases the `version` of the collection's datasets, since their metadata includes the collection.
 
         **Access:** owner.
       requestBody:
@@ -1268,7 +1255,6 @@ paths:
                 $ref: "#/components/schemas/CollectionDetail"
               example:
                 id: 2
-                slug: lexplore
                 name: LéXPLORE
                 description: Floating platform for research on Lake Geneva, 570 m off Pully, run by EPFL, Eawag, UNIL, UNIGE and CARRTEL. In operation since 2019.
                 link: https://wp.unil.ch/lexplore/
@@ -1296,15 +1282,6 @@ paths:
                     time_end: "2024-10-30T00:00:00Z"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          description: Another collection already has this slug.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-              example:
-                detail: A collection with slug 'lexplore' already exists
-                code: already_exists
         "422":
           $ref: "#/components/responses/ValidationError"
     delete:
@@ -1323,13 +1300,7 @@ paths:
 
   /collections/{collection_id}/datasets/{dataset_id}:
     parameters:
-      - name: collection_id
-        in: path
-        required: true
-        description: Collection ID.
-        schema:
-          type: integer
-        example: 2
+      - $ref: "#/components/parameters/collection_id"
       - $ref: "#/components/parameters/dataset_id"
     put:
       tags: [Collections]
@@ -4664,11 +4635,6 @@ components:
       type: object
       description: The fields of a collection that can be set.
       properties:
-        slug:
-          type: string
-          pattern: "^(?=.*[a-z])[a-z0-9]+(-[a-z0-9]+)*$"
-          description: Short name for URLs, unique. Lowercase letters, digits and hyphens, with at least one letter so it can't be mistaken for an ID.
-          examples: [lexplore]
         name:
           type: string
           minLength: 1
@@ -4703,7 +4669,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/CollectionBase"
         - type: object
-          required: [slug, name]
+          required: [name]
 
     CollectionUpdate:
       description: Changes to a collection. Only the fields sent are changed.
@@ -4715,7 +4681,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/CollectionBase"
         - type: object
-          required: [id, slug, name, description, link, image_url, site_id, geometry, properties, dataset_count]
+          required: [id, name, description, link, image_url, site_id, geometry, properties, dataset_count]
           properties:
             id:
               type: integer
@@ -4746,14 +4712,11 @@ components:
     CollectionSummary:
       type: object
       description: A short description of a collection, used inside other resources.
-      required: [id, slug, name]
+      required: [id, name]
       properties:
         id:
           type: integer
           examples: [2]
-        slug:
-          type: string
-          examples: [lexplore]
         name:
           type: string
           examples: [LéXPLORE]
@@ -5654,14 +5617,14 @@ components:
       schema:
         type: integer
       example: 1
-    collection_id_or_slug:
-      name: collection_id_or_slug
+    collection_id:
+      name: collection_id
       in: path
       required: true
-      description: Collection ID (e.g. `2`) or slug (e.g. `lexplore`).
+      description: Collection ID.
       schema:
-        type: string
-      example: lexplore
+        type: integer
+      example: 2
     issue_id:
       name: issue_id
       in: path
@@ -6058,7 +6021,6 @@ components:
             decoding: null
         collections:
           - id: 2
-            slug: lexplore
             name: LéXPLORE
         source:
           backend: s3
@@ -6171,7 +6133,6 @@ components:
       summary: The LéXPLORE platform with two datasets
       value:
         id: 2
-        slug: lexplore
         name: LéXPLORE
         description: Floating platform for research on Lake Geneva.
         link: https://wp.unil.ch/lexplore/

@@ -8,7 +8,7 @@ from sqlmodel import col, select
 from app.database import SessionDep
 from app.enums import DatasetKind, DatasetSort, DatasetStatus, FeatureType, JobType
 from app.errors import ApiError, ErrorResponse, not_found
-from app.models import Collection, CollectionDataset, Dataset, License, Organisation, Person, Site, Variable
+from app.models import CollectionDataset, Dataset, License, Organisation, Person, Site, Variable
 from app.openapi import PUBLIC_TAG
 from app.params import Bbox, End, Expand, Start, parse_bbox, parse_time_range
 from app.references import Reference, check_references, expand_references
@@ -43,7 +43,7 @@ async def list_datasets(
   parameter: Annotated[
     int | None, Query(description="Only datasets with a variable measuring this parameter (an ID from the `parameters` vocabulary).", examples=[5])
   ] = None,
-  collection: Annotated[str | None, Query(description="Only datasets in this collection, by ID or slug.", examples=["lexplore"])] = None,
+  collection: Annotated[int | None, Query(description="Only datasets in this collection (a collection ID).", examples=[2])] = None,
   feature_type: Annotated[FeatureType | None, Query(description="Only datasets of this feature type.")] = None,
   start: Start = None,
   end: End = None,
@@ -77,10 +77,8 @@ async def list_datasets(
     query = query.where(Dataset.feature_type == feature_type)
   if parameter is not None:
     query = query.where(col(Dataset.id).in_(select(Variable.dataset_id).where(Variable.parameter_id == parameter)))
-  if collection:
-    # Slugs always contain a letter, so a number is an ID
-    in_collection = CollectionDataset.collection_id == int(collection) if collection.isdecimal() else col(Collection.slug) == collection
-    query = query.where(col(Dataset.id).in_(select(CollectionDataset.dataset_id).join(Collection).where(in_collection)))
+  if collection is not None:
+    query = query.where(col(Dataset.id).in_(select(CollectionDataset.dataset_id).where(CollectionDataset.collection_id == collection)))
   if start_time:
     query = query.where(col(Dataset.time_end) >= start_time)
   if end_time:

@@ -224,7 +224,7 @@ async def test_delete_unknown_site(client):
 async def test_site_in_use_cant_be_deleted(client, session, datasets, collections, detail):
   site_id = (await create(client, GENEVA))["id"]
   session.add_all([Dataset(title=f"Dataset {i}", site_id=site_id, status=DatasetStatus.draft) for i in range(datasets)])
-  session.add_all([Collection(slug=f"collection-{i}", name=f"Collection {i}", site_id=site_id) for i in range(collections)])
+  session.add_all([Collection(name=f"Collection {i}", site_id=site_id) for i in range(collections)])
   await session.commit()
 
   response = await client.delete(f"/sites/{site_id}")

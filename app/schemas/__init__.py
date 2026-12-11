@@ -1,6 +1,6 @@
-from app.schemas.collections import CollectionBase
+from app.schemas.collections import CollectionBase, CollectionCreate, CollectionDetail, CollectionRead, CollectionUpdate
 from app.schemas.coverage import CoverageBase
-from app.schemas.datasets import DatasetBase, DatasetCreate, DatasetRead, DatasetUpdate
+from app.schemas.datasets import DatasetBase, DatasetCreate, DatasetRead, DatasetSummary, DatasetUpdate
 from app.schemas.exports import ExportBase
 from app.schemas.files import FileBase, FileRead
 from app.schemas.inspect import InspectRequest
@@ -25,10 +25,15 @@ from app.schemas.vocabularies import (
 __all__ = [
   "CatalogueVersionBase",
   "CollectionBase",
+  "CollectionCreate",
+  "CollectionDetail",
+  "CollectionRead",
+  "CollectionUpdate",
   "CoverageBase",
   "DatasetBase",
   "DatasetCreate",
   "DatasetRead",
+  "DatasetSummary",
   "DatasetUpdate",
   "ExportBase",
   "FileBase",

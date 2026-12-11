@@ -303,7 +303,7 @@ async def catalogue(session):
     **published,
   )
   model = Dataset(title="Alplakes model", kind=DatasetKind.link, external_url="https://www.alplakes.eawag.ch", **published)
-  collection = Collection(slug="lexplore", name="LéXPLORE")
+  collection = Collection(name="LéXPLORE")
   session.add_all([geneva, zurich, model, collection])
   await session.flush()
   session.add_all(
@@ -337,10 +337,8 @@ async def test_list_datasets_by_site_feature_type_and_parameter(client, catalogu
 
 
 async def test_list_datasets_by_collection(client, catalogue):
-  assert await filtered_titles(client, collection="lexplore") == ["Geneva thermistor chain"]
-  assert await filtered_titles(client, collection=str(catalogue.id)) == ["Geneva thermistor chain"]
-  assert await filtered_titles(client, collection="unknown") == []
-  assert await filtered_titles(client, collection="999") == []
+  assert await filtered_titles(client, collection=catalogue.id) == ["Geneva thermistor chain"]
+  assert await filtered_titles(client, collection=999) == []
 
 
 async def test_list_datasets_by_time_range(client, catalogue):

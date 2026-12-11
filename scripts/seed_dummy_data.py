@@ -17,7 +17,6 @@ import asyncio
 import json
 import os
 import re
-import unicodedata
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -93,11 +92,6 @@ def clean(value: Any) -> Any:
   return value or None
 
 
-def slugify(name: str) -> str:
-  ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
-  return re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")
-
-
 def one_per_name(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[int, int]]:
   """
   Names are unique in the new vocabularies, so of rows with the same name only the one with the most values is kept, or the lowest ID.
@@ -121,13 +115,9 @@ def convert(old: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, An
     properties = {"elevation": lake["elevation"], "max_depth": lake["depth"], "morphology": lake["morphology"]}
     sites.append({"id": lake["id"], "name": lake["name"], "type": "lake", "properties": {k: v for k, v in properties.items() if v is not None}})
 
-  collections, slugs = [], set()
+  collections = []
   for project in old["projects"]:
-    slug = slugify(project["name"])
-    if slug in slugs:
-      slug = f"{slug}-{project['id']}"
-    slugs.add(slug)
-    collection = {"id": project["id"], "slug": slug, "name": project["name"], "description": None, "link": project["link"], "image_url": None}
+    collection = {"id": project["id"], "name": project["name"], "description": None, "link": project["link"], "image_url": None}
     collections.append(collection | {"site_id": None, "geometry": None, "properties": {}})
 
   organisations, replaced_organisations = one_per_name(old["organisations"])

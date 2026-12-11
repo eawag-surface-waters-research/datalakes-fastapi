@@ -111,3 +111,16 @@ class DatasetRead(DatasetBase):
   person: PersonRead | None = Field(default=None, description="The contact person of `person_id`. Only with `expand=true`.")
   organisation: OrganisationRead | None = Field(default=None, description="The organisation of `organisation_id`. Only with `expand=true`.")
   license: LicenseRead | None = Field(default=None, description="The license of `license_id`. Only with `expand=true`.")
+
+
+class DatasetSummary(SQLModel):
+  """
+  A short description of a dataset, used inside other resources.
+  """
+
+  id: int
+  title: str | None
+  kind: DatasetKind
+  feature_type: FeatureType | None
+  time_start: datetime | None
+  time_end: datetime | None
