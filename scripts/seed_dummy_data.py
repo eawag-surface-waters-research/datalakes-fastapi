@@ -2,6 +2,8 @@
 Copies the sites, collections, persons, organisations, licenses and parameters of the old Datalakes database into the new one, with their
 IDs preserved.
 Lakes become sites of type `lake`, projects become collections.
+The datasets that are already in the new database are added to the collection of their old project. Run it again after adding datasets to
+add theirs too.
 
 The old database is read from `--source`, else `OLD_DATABASE_URL`, else a `datalakes_old` database next to the API's.
 To restore a dump of the old database into the dev Postgres:
@@ -25,11 +27,11 @@ from sqlalchemy import make_url, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
-from sqlmodel import SQLModel
+from sqlmodel import SQLModel, col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.database import DATABASE_URL, engine
-from app.models import Collection, License, Organisation, Parameter, Person, Site, SiteType
+from app.models import Collection, CollectionDataset, Dataset, License, Organisation, Parameter, Person, Site, SiteType
 from app.schemas.vocabularies import parameter_key
 
 PARAMETERS_FILE = Path(__file__).parent / "seed_data" / "parameters.json"
@@ -45,6 +47,7 @@ OLD_COLUMNS = {
   "persons": "id, name, organisations_id, email",
   "licenses": "id, name, description, link",
   "parameters": "id, name, cfname, unit, characteristic, description, german, french, italian",
+  "datasets": "id, projects_id",
 }
 
 SITE_TYPES = [{"name": "lake", "description": "A body of standing water"}]
@@ -148,6 +151,7 @@ def convert(old: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, An
     "persons": persons,
     "licenses": one_per_name(old["licenses"])[0],
     "parameters": parameters,
+    "collection_datasets": [{"collection_id": d["projects_id"], "dataset_id": d["id"]} for d in old["datasets"] if d["projects_id"] is not None],
   }
   for table, by_id in OVERRIDES.items():
     for row in new[table]:
@@ -168,6 +172,14 @@ async def seed(session: AsyncSession, new: dict[str, list[dict[str, Any]]]) -> d
       sql = f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), coalesce(max(id), 1), max(id) IS NOT NULL) FROM {table}"
       await session.exec(text(sql))  # type: ignore[call-overload]
     counts[table] = len(rows)
+
+  # Only the memberships of the datasets that exist in the new database: datasets aren't copied
+  memberships = new["collection_datasets"]
+  existing = set((await session.exec(select(Dataset.id).where(col(Dataset.id).in_([m["dataset_id"] for m in memberships])))).all())
+  memberships = [m for m in memberships if m["dataset_id"] in existing]
+  if memberships:
+    await session.exec(insert(CollectionDataset).values(memberships).on_conflict_do_nothing())
+  counts["collection_datasets"] = len(memberships)
   return counts
 
 

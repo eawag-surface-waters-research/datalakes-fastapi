@@ -1307,7 +1307,7 @@ paths:
       operationId: addDatasetToCollection
       summary: Add a dataset to a collection
       description: |
-        Adds a dataset to a collection. Adding a dataset that's already in the collection does nothing, so the request can be repeated safely. A dataset can be in several collections. Drafts and link datasets can be added too.
+        Adds a dataset to a collection. Adding a dataset that's already in the collection does nothing, so the request can be repeated safely. A dataset can be in several collections. Drafts and link datasets can be added too. Increases the dataset's `version`, since its metadata includes its collections.
 
         **Access:** owner.
       responses:
@@ -1320,7 +1320,7 @@ paths:
       operationId: removeDatasetFromCollection
       summary: Remove a dataset from a collection
       description: |
-        Removes a dataset from a collection. The dataset itself is not deleted. Removing a dataset that isn't in the collection does nothing.
+        Removes a dataset from a collection. The dataset itself is not deleted. Removing a dataset that isn't in the collection does nothing. Increases the dataset's `version`, since its metadata includes its collections.
 
         **Access:** owner.
       responses:

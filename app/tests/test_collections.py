@@ -252,3 +252,71 @@ async def test_delete_unknown_collection(client):
   response = await client.delete("/collections/999")
   assert response.status_code == 404
   assert response.json() == {"detail": "Collection 999 not found", "code": "not_found"}
+
+
+async def test_add_dataset_to_collection(client, session):
+  created = await create(client, LEXPLORE)
+  dataset = published("A")
+  session.add(dataset)
+  await session.commit()
+
+  response = await client.put(f"/collections/{created['id']}/datasets/{dataset.id}")
+  assert response.status_code == 204
+  assert response.content == b""
+  assert [d["id"] for d in (await client.get(f"/collections/{created['id']}")).json()["datasets"]] == [dataset.id]
+  await session.refresh(dataset)
+  assert dataset.version == 2
+
+  response = await client.put(f"/collections/{created['id']}/datasets/{dataset.id}")  # already in it: nothing changes
+  assert response.status_code == 204
+  await session.refresh(dataset)
+  assert dataset.version == 2
+
+
+async def test_add_dataset_to_several_collections(client, session):
+  lexplore = await create(client, LEXPLORE)
+  datalakes = await create(client, {"name": "Datalakes"})
+  dataset = Dataset(title="Draft", status=DatasetStatus.draft)  # drafts can be added too
+  session.add(dataset)
+  await session.commit()
+
+  for collection in (lexplore, datalakes):
+    assert (await client.put(f"/collections/{collection['id']}/datasets/{dataset.id}")).status_code == 204
+  session.expunge_all()
+  for collection in (lexplore, datalakes):
+    assert await session.get(CollectionDataset, (collection["id"], dataset.id)) is not None
+
+
+async def test_remove_dataset_from_collection(client, session):
+  created = await create(client, LEXPLORE)
+  dataset = published("A")
+  await add_datasets(session, created["id"], dataset)
+
+  response = await client.delete(f"/collections/{created['id']}/datasets/{dataset.id}")
+  assert response.status_code == 204
+  assert response.content == b""
+  assert (await client.get(f"/collections/{created['id']}")).json()["datasets"] == []
+  await session.refresh(dataset)
+  assert dataset.version == 2
+
+  response = await client.delete(f"/collections/{created['id']}/datasets/{dataset.id}")  # not in it: nothing changes
+  assert response.status_code == 204
+  await session.refresh(dataset)
+  assert dataset.version == 2
+  session.expunge_all()
+  assert await session.get(Dataset, dataset.id) is not None  # the dataset itself stays
+
+
+@pytest.mark.parametrize("method", ["put", "delete"])
+async def test_membership_of_unknown_collection_or_dataset(client, session, method):
+  created = await create(client, LEXPLORE)
+  dataset = published("A")
+  session.add(dataset)
+  await session.commit()
+
+  response = await client.request(method, f"/collections/999/datasets/{dataset.id}")
+  assert response.status_code == 404
+  assert response.json() == {"detail": "Collection 999 not found", "code": "not_found"}
+  response = await client.request(method, f"/collections/{created['id']}/datasets/999")
+  assert response.status_code == 404
+  assert response.json() == {"detail": "Dataset 999 not found", "code": "not_found"}

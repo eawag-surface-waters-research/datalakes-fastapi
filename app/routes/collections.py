@@ -2,7 +2,8 @@ from collections.abc import Sequence
 from typing import Annotated
 
 from fastapi import APIRouter, Body
-from sqlalchemy import func, update
+from sqlalchemy import delete, func, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 
 from app.database import SessionDep
@@ -177,6 +178,74 @@ async def delete_collection(collection_id: int, session: SessionDep):
 
   await session.delete(collection)
   await session.commit()
+
+
+@router.put(
+  "/{collection_id}/datasets/{dataset_id}",
+  status_code=204,
+  summary="Add a dataset to a collection",
+  responses={
+    204: {"description": "The dataset is in the collection."},
+    404: {"model": ErrorResponse, "description": "The collection or the dataset doesn't exist."},
+  },
+)
+async def add_dataset_to_collection(collection_id: int, dataset_id: int, session: SessionDep):
+  """
+  Adds a dataset to a collection. Adding a dataset that's already in the collection does nothing, so the request can be repeated safely.
+  A dataset can be in several collections. Drafts and link datasets can be added too. Increases the dataset's `version`, since its metadata
+  includes its collections.
+
+  **Access:** owner.
+  """
+  await ensure_exists(session, collection_id, dataset_id)
+  statement = (
+    insert(CollectionDataset)
+    .values(collection_id=collection_id, dataset_id=dataset_id)
+    .on_conflict_do_nothing()  # already in the collection, also when a concurrent request just added it
+    .returning(col(CollectionDataset.dataset_id))
+  )
+  if (await session.exec(statement)).first() is not None:  # type: ignore[call-overload]
+    await increase_version(session, dataset_id)
+  await session.commit()
+
+
+@router.delete(
+  "/{collection_id}/datasets/{dataset_id}",
+  status_code=204,
+  summary="Remove a dataset from a collection",
+  responses={
+    204: {"description": "The dataset is not in the collection."},
+    404: {"model": ErrorResponse, "description": "The collection or the dataset doesn't exist."},
+  },
+)
+async def remove_dataset_from_collection(collection_id: int, dataset_id: int, session: SessionDep):
+  """
+  Removes a dataset from a collection. The dataset itself is not deleted. Removing a dataset that isn't in the collection does nothing.
+  Increases the dataset's `version`, since its metadata includes its collections.
+
+  **Access:** owner.
+  """
+  await ensure_exists(session, collection_id, dataset_id)
+  statement = (
+    delete(CollectionDataset)
+    .where(col(CollectionDataset.collection_id) == collection_id, col(CollectionDataset.dataset_id) == dataset_id)
+    .returning(col(CollectionDataset.dataset_id))
+  )
+  if (await session.exec(statement)).first() is not None:  # type: ignore[call-overload]
+    await increase_version(session, dataset_id)
+  await session.commit()
+
+
+async def ensure_exists(session: SessionDep, collection_id: int, dataset_id: int) -> None:
+  """Raises 404 if the collection or the dataset doesn't exist."""
+  if await session.get(Collection, collection_id) is None:
+    raise not_found("Collection", collection_id)
+  if await session.get(Dataset, dataset_id) is None:
+    raise not_found("Dataset", dataset_id)
+
+
+async def increase_version(session: SessionDep, dataset_id: int) -> None:
+  await session.exec(update(Dataset).where(col(Dataset.id) == dataset_id).values(version=Dataset.version + 1))  # type: ignore[call-overload]
 
 
 async def dataset_counts(session: SessionDep, collection_ids: Sequence[int]) -> dict[int, int]:
