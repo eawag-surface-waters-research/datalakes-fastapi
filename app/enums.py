@@ -30,6 +30,16 @@ class VariableRole(StrEnum):
   flag = "flag"
 
 
+class VocabularyName(StrEnum):
+  parameters = "parameters"
+  organisations = "organisations"
+  persons = "persons"
+  licenses = "licenses"
+  site_types = "site_types"
+  feature_types = "feature_types"
+  variable_roles = "variable_roles"
+
+
 class IssueCategory(StrEnum):
   problem = "problem"
   event = "event"

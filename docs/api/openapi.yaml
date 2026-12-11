@@ -1607,37 +1607,30 @@ paths:
                   description: Physical or chemical quantities that variables measure, e.g. water temperature.
                   fixed: false
                   entry_count: 118
-                  url: /vocabularies/parameters
                 - name: organisations
                   description: Organisations that datasets belong to.
                   fixed: false
                   entry_count: 2
-                  url: /vocabularies/organisations
                 - name: persons
                   description: Contact persons of datasets. Emails are left out.
                   fixed: false
                   entry_count: 1
-                  url: /vocabularies/persons
                 - name: licenses
                   description: Licenses that datasets are published under.
                   fixed: false
                   entry_count: 1
-                  url: /vocabularies/licenses
                 - name: site_types
                   description: Kinds of sites, e.g. lake or river.
                   fixed: false
                   entry_count: 3
-                  url: /vocabularies/site_types
                 - name: feature_types
                   description: Shapes of a dataset's data.
                   fixed: true
                   entry_count: 3
-                  url: /vocabularies/feature_types
                 - name: variable_roles
                   description: Roles of a dataset's variables.
                   fixed: true
                   entry_count: 4
-                  url: /vocabularies/variable_roles
         "422":
           $ref: "#/components/responses/ValidationError"
 
@@ -1725,6 +1718,72 @@ paths:
                 code: already_exists
         "422":
           description: The entry is invalid, or the vocabulary is fixed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                detail: The feature_types vocabulary is fixed
+                code: vocabulary_fixed
+
+  /vocabularies/{vocabulary_name}/{entry_id}:
+    parameters:
+      - $ref: "#/components/parameters/vocabulary_name"
+      - name: entry_id
+        in: path
+        required: true
+        description: ID of the entry, or its name for `site_types`.
+        schema:
+          type: string
+        example: "5"
+    patch:
+      tags: [Vocabularies]
+      operationId: updateVocabularyEntry
+      summary: Update a vocabulary entry
+      description: |
+        Only the fields sent are changed. Fields the entry doesn't have are rejected. A site type's `name` can't be changed, because sites refer to it. Increases the `version` of the datasets whose metadata includes the entry: through their contact person, organisation, license, or a variable's parameter.
+
+        The response has the ID of a person's organisation only.
+
+        **Access:** owner.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VocabularyEntryUpdate"
+            examples:
+              parameter:
+                summary: Change a parameter's unit
+                value:
+                  unit: K
+              site_type:
+                summary: Change a site type's description
+                value:
+                  description: A natural or artificial lake.
+      responses:
+        "200":
+          description: The updated entry.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VocabularyEntry"
+              example:
+                name: lake
+                description: A natural or artificial lake.
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The vocabulary already has an entry with this name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                detail: The organisations vocabulary already has an entry named 'Eawag'
+                code: already_exists
+        "422":
+          description: The change is invalid, or the vocabulary is fixed.
           content:
             application/json:
               schema:
@@ -4123,7 +4182,7 @@ components:
         The shape of a dataset's data, from the [CF discrete sampling geometries](https://cfconventions.org/Data/cf-conventions/cf-conventions-1.11/cf-conventions.html#discrete-sampling-geometries):
 
         - `timeSeries`: values over time at one place, e.g. a weather station.
-        - `timeSeriesProfile`: values over time and depth at one place, e.g. a thermistor chain.
+        - `timeSeriesProfile`: values over time and a second axis at one place, usually depth, e.g. a thermistor chain.
         - `profile`: separate casts, each at one time, over depth, e.g. CTD casts.
       enum: [timeSeries, timeSeriesProfile, profile]
 
@@ -4972,7 +5031,7 @@ components:
     Vocabulary:
       type: object
       description: A shared list used in metadata.
-      required: [name, description, fixed, entry_count, url]
+      required: [name, description, fixed, entry_count]
       properties:
         name:
           type: string
@@ -4985,11 +5044,6 @@ components:
         entry_count:
           type: integer
           minimum: 0
-        url:
-          type: string
-          format: uri-reference
-          description: Where the entries are listed.
-          examples: [/vocabularies/parameters]
 
     VocabularyList:
       type: array
@@ -5013,6 +5067,10 @@ components:
         - $ref: "#/components/schemas/PersonBase"
         - $ref: "#/components/schemas/LicenseBase"
         - $ref: "#/components/schemas/NamedEntry"
+
+    VocabularyEntryUpdate:
+      type: object
+      description: Changes to an entry. Only the fields sent are changed. The fields are those of the vocabulary's entries, without `id`, and without `name` for a site type. Required fields can't be set to `null`.
 
     VocabularyEntryList:
       type: array
