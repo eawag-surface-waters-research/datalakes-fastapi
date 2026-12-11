@@ -124,6 +124,7 @@ app.include_router(availability.router)
 app.include_router(exports.router)
 app.include_router(exports.maintenance_router)
 app.include_router(maintenance.router)
+app.include_router(maintenance.datasets_router)
 
 setup_openapi(app)  # after the routers, so both specs see every route
 

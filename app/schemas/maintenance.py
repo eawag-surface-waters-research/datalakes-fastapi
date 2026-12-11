@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from sqlmodel import Field, SQLModel
 
 
@@ -7,3 +9,9 @@ class SyncTokenBase(SQLModel):
 
 class CatalogueVersionBase(SQLModel):
   version: int = Field(default=1, sa_column_kwargs={"server_default": "1"})
+
+
+class SyncTokenCreated(SQLModel):
+  dataset_id: int
+  token: str = Field(description="Send it as `Authorization: Bearer <token>` to the sync endpoint. Shown only once.")
+  created_at: datetime

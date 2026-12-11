@@ -1,18 +1,23 @@
+import hashlib
+import secrets
 from datetime import UTC, datetime
 
 from fastapi import APIRouter
 from sqlalchemy import func
+from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 
 from app.database import SessionDep
 from app.enums import DatasetKind, JobStatus, JobType, RegenerateRunStatus
 from app.errors import ApiError, ErrorResponse, not_found
-from app.models import Dataset, Job, RegenerateRun, Variable
-from app.routes.sync import VERBS, active_jobs_query, job_in_progress_error, link_dataset_error, no_variables_error
+from app.models import Dataset, Job, RegenerateRun, SyncToken, Variable
+from app.routes.sync import VERBS, active_jobs_query, get_data_dataset, job_in_progress_error, link_dataset_error, no_variables_error
 from app.schemas.jobs import RegenerateFailure, RegenerateRequest, RegenerateRunRead, SkippedDataset
+from app.schemas.maintenance import SyncTokenCreated
 from app.worker.queue import JOB_LOCK_CLASS, append_log
 
 router = APIRouter(prefix="/admin/regenerate", tags=["Maintenance"])
+datasets_router = APIRouter(prefix="/datasets", tags=["Maintenance"])
 
 REGENERATE_LOCK = JOB_LOCK_CLASS + 1  # key of the pg advisory lock that lets only one request at a time start a run. Can be any integer.
 
@@ -245,3 +250,51 @@ async def stop_regenerate_run(run_id: int, session: SessionDep):
   await session.refresh(run)
 
   return await read_run(session, run)
+
+
+SYNC_TOKEN_PREFIX = "dl_sync_"
+
+
+def hash_sync_token(token: str) -> str:
+  """The hash stored for a sync token"""
+  return hashlib.sha256(token.encode()).hexdigest()
+
+
+@datasets_router.post(
+  "/{dataset_id}/sync-token",
+  response_model=SyncTokenCreated,
+  status_code=201,
+  summary="Create or rotate a dataset's sync token",
+  responses={
+    201: {
+      "description": "The new token.",
+      "content": {
+        "application/json": {"example": {"dataset_id": 123, "token": "dl_sync_123_q8Jf2LmX0vR7tYc4WnB9sKe1", "created_at": "2024-11-02T10:00:00Z"}}
+      },
+    },
+    404: {"model": ErrorResponse, "description": "The dataset doesn't exist."},
+    422: {
+      "model": ErrorResponse,
+      "description": "The dataset is a link dataset and can't be synced.",
+      "content": {"application/json": {"example": {"detail": "Dataset 2 is a link dataset and can't be synced", "code": "link_dataset"}}},
+    },
+  },
+)
+async def create_sync_token(dataset_id: int, session: SessionDep):
+  """
+  Creates a token that lets an external caller, such as a processing pipeline, trigger syncs of this one dataset
+  (`POST /datasets/{dataset_id}/sync`) and nothing else. Creating a new token replaces the old one, which stops working at once.
+
+  The token is shown only in this response and is stored hashed.
+
+  **Access:** user (own datasets) or owner.
+  """
+  await get_data_dataset(session, dataset_id, VERBS[JobType.sync])
+
+  token = f"{SYNC_TOKEN_PREFIX}{dataset_id}_{secrets.token_urlsafe(32)}"
+  values = {"token_hash": hash_sync_token(token), "created_at": func.now()}
+  upsert = insert(SyncToken).values(dataset_id=dataset_id, **values).on_conflict_do_update(index_elements=["dataset_id"], set_=values)
+  created_at = (await session.exec(upsert.returning(SyncToken.created_at))).one()[0]  # type: ignore[call-overload]
+  await session.commit()
+
+  return SyncTokenCreated(dataset_id=dataset_id, token=token, created_at=created_at)
