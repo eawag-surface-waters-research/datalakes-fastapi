@@ -103,10 +103,10 @@ async def read_data(engine: AsyncEngine, dataset_id: int) -> xr.Dataset:
   return xr.open_zarr(snapshot_store(dataset_id, dataset.snapshot_id), consolidated=False, chunks=None).load()
 
 
-async def coverage(engine: AsyncEngine, dataset_id: int) -> dict[str, list[tuple[datetime, datetime]]]:
-  """The dataset's coverage: the intervals of each variable, by its key."""
+async def coverage(engine: AsyncEngine, dataset_id: int, masked: bool = False) -> dict[str, list[tuple[datetime, datetime]]]:
+  """The dataset's coverage: the intervals of each variable, by its key. With `masked`, that with the flagged values masked."""
   async with AsyncSession(engine) as session:
-    query = select(Variable.key, Coverage.start, Coverage.end).join(Variable).where(Coverage.dataset_id == dataset_id)
+    query = select(Variable.key, Coverage.start, Coverage.end).join(Variable).where(Coverage.dataset_id == dataset_id, Coverage.masked == masked)
     rows = (await session.exec(query.order_by(Variable.key, Coverage.start))).all()
   by_key: dict[str, list[tuple[datetime, datetime]]] = {}
   for key, start, end in rows:
@@ -150,7 +150,7 @@ async def test_sync_writes_the_data(worker_engine, make_worker, bucket, filesyst
   assert job.log.startswith("Listing the source\n")
   assert "Checking 2 archived files against 2 variables" in job.log
   assert job.log.endswith(
-    "Writing the data\nWrote all data, 4 time steps, as the dataset has never been built\nComputed the availability: 2 intervals\n"
+    "Writing the data\nWrote all data, 4 time steps, as the dataset has never been built\nComputed the availability of 1 variables: 2 intervals over all variables\n"
     "Switched to the new data, the dataset's version is now 2"
   )
   assert set(archive_paths(filesystem, dataset_id)) == {"a.nc", "b.nc"}
@@ -175,6 +175,7 @@ async def test_sync_writes_the_data(worker_engine, make_worker, bucket, filesyst
   assert open_repo(dataset_id).lookup_snapshot(dataset.snapshot_id).metadata == {"job_id": job.id}
   # a day between the files is a gap
   assert await coverage(worker_engine, dataset_id) == {"temperature": [(at(START), at(START + 600)), (at(START + 86_400), at(START + 86_400 + 600))]}
+  assert await coverage(worker_engine, dataset_id, masked=True) == await coverage(worker_engine, dataset_id)  # no flags: the same masked
 
 
 async def test_sync_warns_about_unused_variables(worker_engine, make_worker, bucket, filesystem, tmp_path):
@@ -689,6 +690,53 @@ async def add_casts(engine: AsyncEngine, bucket, depth_parameter: bool = True) -
   return dataset_id
 
 
+def flagged_netcdf(tmp_path: Path, start: int, flagged: slice) -> bytes:
+  """A time series of 30 values every 10 minutes, with a flag that is 1 at the steps `flagged`."""
+  qual = np.zeros(30)
+  qual[flagged] = 1
+  ds = xr.Dataset(
+    {"temp": ("time", np.full(30, 10.5), {"units": "degC"}), "temp_qual": ("time", qual)},
+    coords={"time": ("time", start + 600 * np.arange(30, dtype="float64"), {"units": UNIX_UNITS})},
+  )
+  path = tmp_path / f"flagged-{start}.nc"
+  ds.to_netcdf(path=path, engine="netcdf4", format="NETCDF4")
+  return path.read_bytes()
+
+
+async def test_the_masked_coverage_leaves_out_the_flagged_values(worker_engine, make_worker, bucket, filesystem, tmp_path):
+  bucket.put("a.nc", flagged_netcdf(tmp_path, START, slice(10, 20)))
+  dataset_id = await add_dataset(worker_engine, bucket)
+  await add_variables(worker_engine, dataset_id)
+  async with AsyncSession(worker_engine) as session:
+    flag = Variable(
+      parameter_id=TEST_PARAMETER_ID,
+      dataset_id=dataset_id,
+      key="temperature_qual",
+      source_name="temp_qual",
+      role=VariableRole.flag,
+      flag_for="temperature",
+      dimensions=["time"],
+    )
+    session.add(flag)
+    await session.commit()
+  assert (await sync(worker_engine, make_worker, dataset_id)).status == JobStatus.succeeded
+
+  assert await coverage(worker_engine, dataset_id) == {"temperature": [(at(START), at(START + 29 * 600))]}
+  assert await coverage(worker_engine, dataset_id, masked=True) == {
+    "temperature": [(at(START), at(START + 9 * 600)), (at(START + 20 * 600), at(START + 29 * 600))]
+  }
+
+  # an appended file with flagged values at its start: the masked coverage is computed again from the change on
+  bucket.put("b.nc", flagged_netcdf(tmp_path, START + 30 * 600, slice(0, 15)))
+  job = await sync(worker_engine, make_worker, dataset_id)
+  assert job.status == JobStatus.succeeded, job.error
+  assert "Computed the availability of 1 variables again from the changes on: 1 intervals over all variables" in job.log
+  assert await coverage(worker_engine, dataset_id) == {"temperature": [(at(START), at(START + 59 * 600))]}
+  assert await coverage(worker_engine, dataset_id, masked=True) == {
+    "temperature": [(at(START), at(START + 9 * 600)), (at(START + 20 * 600), at(START + 29 * 600)), (at(START + 45 * 600), at(START + 59 * 600))]
+  }
+
+
 async def test_sync_writes_the_casts_of_a_profile_dataset(worker_engine, make_worker, bucket, filesystem, tmp_path):
   bucket.put("a.nc", cast_netcdf(tmp_path, START, [0.5, 1.0, 1.5, 1.0]))  # down and up again
   bucket.put("b.nc", cast_netcdf(tmp_path, START + 86_400, [0.4, 2.0], value=6.0))
@@ -1127,7 +1175,7 @@ async def test_a_sync_cleans_up_old_snapshots(worker_engine, make_worker, bucket
 
 async def coverage_ids(engine: AsyncEngine, dataset_id: int) -> list[int]:
   async with AsyncSession(engine) as session:
-    query = select(Coverage.id).where(Coverage.dataset_id == dataset_id).order_by(Coverage.start)
+    query = select(Coverage.id).where(Coverage.dataset_id == dataset_id, Coverage.masked == False).order_by(Coverage.start)
     return [id for id in (await session.exec(query)).all() if id is not None]
 
 
@@ -1142,7 +1190,7 @@ async def test_a_sync_replaces_only_the_coverage_from_the_changes_on(worker_engi
   bucket.put("c.nc", netcdf(tmp_path, start=START + 86_400 + 30 * 600, steps=30))  # goes on where b.nc ends
   job = await sync(worker_engine, make_worker, dataset_id)
   assert job.status == JobStatus.succeeded, job.error
-  assert "Computed the availability again from the changes on: 1 intervals" in job.log
+  assert "Computed the availability of 1 variables again from the changes on: 1 intervals over all variables" in job.log
 
   ids = await coverage_ids(worker_engine, dataset_id)
   assert ids[0] == first and ids[1] != second  # a.nc's interval is kept, b.nc's is replaced by one that goes on to c.nc's end

@@ -12,7 +12,7 @@ from sqlmodel import col, delete, func, insert, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.cast_store import expected_arrays, rewrite_casts, write_casts
-from app.coverage import Recomputed, cast_coverage, time_series_coverage
+from app.coverage import Recomputed, cast_coverage, flags_in_store, time_series_coverage
 from app.datastore import SourceFile, Written, array_names, rewrite_region, write
 from app.enums import FeatureType, FileStatus, VariableRole
 from app.file_checks import FileCheck, check_file
@@ -48,8 +48,9 @@ class Update:
   reason: str  # why it was written this way, for the job log
 
 
-type CoverageByVariable = dict[int, list[tuple[datetime, datetime]]]  # a dataset's coverage: the intervals of each data variable by its id
-type CoverageUpdate = dict[int, Recomputed]  # what changes in a dataset's coverage, by variable id
+type CoverageKey = tuple[int, bool]  # a data variable's id, and whether its values flagged as bad are masked
+type CoverageByVariable = dict[CoverageKey, list[tuple[datetime, datetime]]]  # a dataset's coverage: the intervals of each data variable
+type CoverageUpdate = dict[CoverageKey, Recomputed]  # what changes in a dataset's coverage
 
 
 @dataclass
@@ -280,14 +281,14 @@ async def load_coverage(context: JobContext, dataset_id: int, intervals: bool) -
     if not intervals:
       exists = (await session.exec(select(Coverage.id).where(Coverage.dataset_id == dataset_id).limit(1))).first()
       return None if exists is None else {}
-    query = select(Coverage.variable_id, Coverage.start, Coverage.end).where(Coverage.dataset_id == dataset_id)
-    rows = (await session.exec(query.order_by(col(Coverage.variable_id), col(Coverage.start)))).all()
+    query = select(Coverage.variable_id, Coverage.masked, Coverage.start, Coverage.end).where(Coverage.dataset_id == dataset_id)
+    rows = (await session.exec(query.order_by(col(Coverage.variable_id), col(Coverage.masked), col(Coverage.start)))).all()
 
   if not rows:
     return None
   coverage: CoverageByVariable = defaultdict(list)
-  for variable_id, start, end in rows:
-    coverage[variable_id].append((start, end))
+  for variable_id, masked, start, end in rows:
+    coverage[(variable_id, masked)].append((start, end))
   return dict(coverage)
 
 
@@ -297,27 +298,44 @@ def read_coverage(
   """
   The coverage of each data variable in the session's store: the intervals of a time series, or the casts of a profile with a valid value.
   Flags have no coverage.
+  Each variable has it twice: as stored, and with the values flagged as bad masked. Only the variables with flags are read again for
+  the masked coverage, the others have the same both ways.
   After a write that changed the data from `changed_from` on, only the coverage from there on is computed again, joined to the
   `stored` coverage before it. Without `changed_from` (everything was written), or without stored coverage, all of it is computed.
   """
   data_variables = [variable for variable in variables if variable.role == VariableRole.data and variable.id is not None]
   names = array_names(session)
   in_store = [variable for variable in data_variables if variable.key in names]
-  coverage: CoverageUpdate = {variable.id: Recomputed([]) for variable in data_variables if variable.id is not None}  # none without data
+  # none without data
+  coverage: CoverageUpdate = {
+    (variable.id, masked): Recomputed([]) for variable in data_variables if variable.id is not None for masked in (False, True)
+  }
   if not in_store:
     return coverage
 
-  keys = [variable.key for variable in in_store]
   if stored is None:
     changed_from = None
   ds = xr.open_zarr(session.store, consolidated=False, chunks=None)
-  if feature_type == FeatureType.profile:
-    by_key = cast_coverage(ds, keys, changed_from)
-  else:
-    stored_by_key = None if stored is None else {variable.key: stored.get(variable.id, []) for variable in in_store if variable.id is not None}
-    by_key = time_series_coverage(ds, time_variable(variables).key, keys, stored_by_key, changed_from)
+  flags: dict[str, list[str]] = defaultdict(list)
+  for variable in variables:
+    if variable.role == VariableRole.flag and variable.flag_for is not None:
+      flags[variable.flag_for].append(variable.key)
+  flagged = [variable for variable in in_store if flags_in_store(ds, variable.key, flags[variable.key])]
 
-  coverage.update({variable.id: by_key[variable.key] for variable in in_store if variable.id is not None})
+  def compute(computed: list[Variable], masked: bool) -> dict[str, Recomputed]:
+    keys = [variable.key for variable in computed]
+    if feature_type == FeatureType.profile:
+      return cast_coverage(ds, keys, changed_from, flags if masked else None)
+    stored_by_key = (
+      None if stored is None else {variable.key: stored.get((variable.id, masked), []) for variable in computed if variable.id is not None}
+    )
+    return time_series_coverage(ds, time_variable(variables).key, keys, stored_by_key, changed_from, flags if masked else None)
+
+  unmasked, masked = compute(in_store, False), compute(flagged, True)
+  for variable in in_store:
+    if variable.id is not None:
+      coverage[(variable.id, False)] = unmasked[variable.key]
+      coverage[(variable.id, True)] = masked.get(variable.key, unmasked[variable.key])  # without flags, masking changes nothing
   return coverage
 
 
@@ -379,15 +397,15 @@ async def _update_coverage(session: AsyncSession, dataset_id: int, coverage: Cov
   if all(recomputed.since is None for recomputed in coverage.values()):
     await session.exec(delete(Coverage).where(col(Coverage.dataset_id) == dataset_id))  # all of it, in one statement
   else:
-    for variable_id, recomputed in coverage.items():
-      statement = delete(Coverage).where(col(Coverage.variable_id) == variable_id)
+    for (variable_id, masked), recomputed in coverage.items():
+      statement = delete(Coverage).where(col(Coverage.variable_id) == variable_id, col(Coverage.masked) == masked)
       if recomputed.since is not None:
         statement = statement.where(col(Coverage.end) >= recomputed.since)
       await session.exec(statement)
 
   rows = [
-    {"dataset_id": dataset_id, "variable_id": variable_id, "start": start, "end": end}
-    for variable_id, recomputed in coverage.items()
+    {"dataset_id": dataset_id, "variable_id": variable_id, "masked": masked, "start": start, "end": end}
+    for (variable_id, masked), recomputed in coverage.items()
     for start, end in recomputed.intervals
   ]
 

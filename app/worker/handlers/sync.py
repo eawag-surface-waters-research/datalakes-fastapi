@@ -168,11 +168,13 @@ async def build(
 
     stored = await load_coverage(context, dataset_id, intervals=not profile)
     coverage = await asyncio.to_thread(read_coverage, session, variables, feature_type, stored, changes.written_from)
-    count = f"{sum(len(recomputed.intervals) for recomputed in coverage.values())} {'casts' if profile else 'intervals'}"
+    # each variable has its own casts or intervals: the count is their sum over the variables, without the masked ones
+    unmasked = [recomputed for (_, masked), recomputed in coverage.items() if not masked]
+    count = f"{sum(len(recomputed.intervals) for recomputed in unmasked)} {'casts' if profile else 'intervals'} over all variables"
     if all(recomputed.since is None for recomputed in coverage.values()):
-      await context.log(f"Computed the availability: {count}")
+      await context.log(f"Computed the availability of {len(unmasked)} variables: {count}")
     else:
-      await context.log(f"Computed the availability again from the changes on: {count}")
+      await context.log(f"Computed the availability of {len(unmasked)} variables again from the changes on: {count}")
 
     snapshot_id = session.commit(f"job {context.job_id}: {changes.mode} ({changes.reason})", metadata={"job_id": context.job_id})
 

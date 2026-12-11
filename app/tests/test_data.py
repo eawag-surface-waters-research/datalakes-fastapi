@@ -1006,6 +1006,29 @@ async def test_latest_of_an_unchanged_dataset_answers_304(client, time_series):
   assert response.content == b""
 
 
+async def test_latest_with_mask_is_the_last_value_not_flagged(client, time_series):
+  source = time_series.source
+  response = await get_latest(client, time_series.dataset.id, mask=True)
+  assert response.status_code == 200, response.json()
+  variables = response.json()["variables"]
+
+  expected = last_valid(masked(source.temp, source.temp_qual))
+  assert variables["temperature"]["time"] == iso_seconds(expected.time.values)
+  assert variables["temperature"]["values"] == float(expected.values)
+  assert variables["temperature_qual"]["time"] == iso_seconds(last_valid(source.temp_qual).time.values)  # flags aren't masked
+
+
+async def test_latest_profile_with_mask_has_null_where_flagged(client, thermistor_chain):
+  source = thermistor_chain.source
+  response = await get_latest(client, thermistor_chain.dataset.id, mask=True, variables="temperature")
+  assert response.status_code == 200, response.json()
+  temperature = response.json()["variables"]["temperature"]
+
+  expected = last_valid(masked(source.temp, source.temp_qual)).sel(depth=DEPTHS_2)
+  assert temperature["time"] == iso_seconds(expected.time.values)
+  assert temperature["values"] == nulls(expected.values)
+
+
 async def test_latest_profile_of_a_thermistor_chain_has_the_depths_of_its_period(client, thermistor_chain):
   response = await get_latest(client, thermistor_chain.dataset.id)
   assert response.status_code == 200, response.json()

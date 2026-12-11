@@ -2658,12 +2658,15 @@ paths:
       description: |
         Returns the latest valid value of each variable, with its time. For a variable with depth, it's the latest time step with any valid value, with the values at each depth (`null` where that depth had none). For profile datasets, it's the latest cast.
 
+        **Masking:** With `mask=true`, the values flagged as bad don't count as valid: the latest value is the latest one that isn't flagged, and the flagged values at its time are `null`. For profile datasets, it's still the latest cast, with its flagged values `null`. The flags themselves are never masked.
+
         - **Drafts:** work like any other dataset.
         - **Link datasets** have no data here (404 with code `link_dataset`).
 
         **Access:** public.
       parameters:
         - $ref: "#/components/parameters/variables"
+        - $ref: "#/components/parameters/mask"
         - $ref: "#/components/parameters/if_none_match"
       responses:
         "200":
@@ -2822,6 +2825,8 @@ paths:
 
         With `start` and `end`, only the intervals or days that overlap the range are returned; intervals are cut to the range.
 
+        With `mask=true`, the values flagged as bad don't count as valid, as in `GET /datasets/{dataset_id}/data?mask=true`.
+
         Issues, problems and events alike, don't count as gaps.
 
         - **Drafts:** work like any other dataset.
@@ -2838,6 +2843,7 @@ paths:
           example: temperature
         - $ref: "#/components/parameters/start"
         - $ref: "#/components/parameters/end"
+        - $ref: "#/components/parameters/availability_mask"
         - $ref: "#/components/parameters/if_none_match"
       responses:
         "200":
@@ -2898,6 +2904,8 @@ paths:
       description: |
         Lists the published datasets with valid data between `start` and `end`, by title, with their first and last valid value in the period. For `timeSeries` and `timeSeriesProfile` that's a value inside one of their intervals, for `profile` a cast (see `GET /datasets/{dataset_id}/availability`). Combine with `bbox`, `site_id` and `parameter` to answer questions such as "which datasets measured water temperature in Lake Geneva in 2023?".
 
+        With `mask=true`, the values flagged as bad don't count as valid.
+
         Drafts and link datasets are left out: drafts aren't listed, and link datasets have no data here.
 
         Each dataset has its `site` in full, unless `expand=false`.
@@ -2931,6 +2939,7 @@ paths:
           schema:
             type: integer
           example: 5
+        - $ref: "#/components/parameters/availability_mask"
         - $ref: "#/components/parameters/expand"
       responses:
         "200":
@@ -5763,6 +5772,13 @@ components:
         type: number
         minimum: 0
       example: 10
+    availability_mask:
+      name: mask
+      in: query
+      description: "Leave out the values flagged as bad: those where one of their flag variables isn't 0. A missing flag keeps the value."
+      schema:
+        type: boolean
+        default: false
     mask:
       name: mask
       in: query

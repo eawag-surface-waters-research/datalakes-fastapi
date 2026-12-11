@@ -20,6 +20,9 @@ router = APIRouter(tags=["Availability"])
 REFERENCES: dict[str, Reference] = {"site_id": Reference("Site", Site, SiteRead)}
 
 AvailabilityVariable = Annotated[str, Query(description="The data variable, by key. Flags have no availability.", examples=["temperature"])]
+AvailabilityMask = Annotated[
+  bool, Query(description="Leave out the values flagged as bad: those where one of their flag variables isn't 0. A missing flag keeps the value.")
+]
 
 AVAILABILITY_EXAMPLE = {
   "dataset_id": 123,
@@ -56,6 +59,7 @@ async def get_availability(
   variable: AvailabilityVariable,
   start: Start = None,
   end: End = None,
+  mask: AvailabilityMask = False,
   if_none_match: IfNoneMatch = None,
 ):
   """
@@ -68,6 +72,8 @@ async def get_availability(
   - **`profile`:** `days`, the days (UTC) with at least one cast with a valid value of the variable.
 
   With `start` and `end`, only the intervals or days that overlap the range are returned.
+
+  With `mask=true`, the values flagged as bad don't count as valid.
 
   - **Drafts:** work like any other dataset.
   - **Link datasets** have no data here (404 with code `link_dataset`).
@@ -101,7 +107,7 @@ async def get_availability(
     start_time = None if start_time is None else datetime.combine(start_time.astimezone(UTC).date(), time.min, UTC)
     end_time = None if end_time is None else datetime.combine(end_time.astimezone(UTC).date() + timedelta(days=1), time.min, UTC)
 
-  query = select(Coverage.start, Coverage.end).where(Coverage.variable_id == selected.id)
+  query = select(Coverage.start, Coverage.end).where(Coverage.variable_id == selected.id, Coverage.masked == mask)
   if start_time is not None:
     query = query.where(col(Coverage.end) >= start_time)
   if end_time is not None:
@@ -141,12 +147,15 @@ async def search_availability(
     int | None,
     Query(description="Only datasets measuring this parameter, and only the variables measuring it count towards `first` and `last`.", examples=[5]),
   ] = None,
+  mask: AvailabilityMask = False,
   expand: Expand = True,
 ):
   """
   Lists the published datasets with valid data between `start` and `end`, by title, with their first and last valid value in the
   period. For `timeSeries` and `timeSeriesProfile` that's a value inside one of their intervals, for `profile` a cast (see
   `GET /datasets/{dataset_id}/availability`).
+
+  With `mask=true`, the values flagged as bad don't count as valid.
 
   Drafts and link datasets are left out.
 
@@ -163,7 +172,7 @@ async def search_availability(
     select(Dataset.id, Dataset.title, Dataset.feature_type, Dataset.site_id, Dataset.latitude, Dataset.longitude, first_value, last_value)
     .select_from(Coverage)
     .join(Dataset, col(Dataset.id) == col(Coverage.dataset_id))
-    .where(Dataset.status == DatasetStatus.published, col(Coverage.end) >= start_time, col(Coverage.start) <= end_time)
+    .where(Dataset.status == DatasetStatus.published, Coverage.masked == mask, col(Coverage.end) >= start_time, col(Coverage.start) <= end_time)
   )
 
   if parameter is not None:

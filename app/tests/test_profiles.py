@@ -518,8 +518,8 @@ async def test_unchanged_cast_answers_304(client, casts):
   assert response.status_code == 304
 
 
-async def get_latest(client, dataset_id: int):
-  return await client.get(f"/datasets/{dataset_id}/latest")
+async def get_latest(client, dataset_id: int, **params):
+  return await client.get(f"/datasets/{dataset_id}/latest", params=params)
 
 
 async def test_latest_values_are_those_of_the_latest_cast(client, casts):
@@ -534,4 +534,11 @@ async def test_latest_values_are_those_of_the_latest_cast(client, casts):
     "coordinates": {"depth": {"unit": "m", "values": [0.5, 3.0]}},
     "values": [10.0, 5.0],
   }
+  assert body["variables"]["temperature_qual"]["values"] == [0.0, 1.0]
+
+
+async def test_latest_cast_with_mask_has_null_where_flagged(client, casts):
+  body = (await get_latest(client, casts.id, mask="true")).json()
+  assert body["variables"]["temperature"]["time"] == TIMES[3]
+  assert body["variables"]["temperature"]["values"] == [10.0, None]
   assert body["variables"]["temperature_qual"]["values"] == [0.0, 1.0]

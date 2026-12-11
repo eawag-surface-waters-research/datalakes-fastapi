@@ -12,3 +12,4 @@ class Coverage(CoverageBase, table=True):
   id: int | None = Field(default=None, primary_key=True)
   dataset_id: int = Field(foreign_key="datasets.id", ondelete="CASCADE")
   variable_id: int = Field(foreign_key="variables.id", ondelete="CASCADE", index=True)
+  masked: bool = False  # computed with the values flagged as bad masked

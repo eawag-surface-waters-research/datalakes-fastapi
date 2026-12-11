@@ -560,10 +560,16 @@ def cast_body(
     404: {"model": ErrorResponse, "description": "The dataset doesn't exist, has no data yet, or is a link dataset."},
   },
 )
-async def get_latest(dataset_id: int, session: SessionDep, response: Response, variables: Variables = None, if_none_match: IfNoneMatch = None):
+async def get_latest(
+  dataset_id: int, session: SessionDep, response: Response, variables: Variables = None, mask: Mask = False, if_none_match: IfNoneMatch = None
+):
   """
   Returns the latest valid value of each variable, with its time. For a variable with depth, it's the latest time step with any
   valid value, with the values at each depth (`null` where that depth had none). For profile datasets, it's the latest cast.
+
+  **Masking:** With `mask=true`, the values flagged as bad don't count as valid: the latest value is the latest one that isn't
+  flagged, and the flagged values at its time are `null`. For profile datasets, it's still the latest cast, with its flagged values
+  `null`. The flags themselves are never masked.
 
   - **Drafts:** work like any other dataset.
   - **Link datasets** have no data here (404 with code `link_dataset`).
@@ -591,12 +597,14 @@ async def get_latest(dataset_id: int, session: SessionDep, response: Response, v
   if etag_matches(if_none_match, etag):
     return Response(status_code=304, headers={"ETag": etag})
 
+  # with `mask`, the flags of the selected data variables are read too
+  flags = {name: [flag.key for flag in flag_list] for name, flag_list in flag_variables(selected, dataset_variables).items()} if mask else {}
   store = snapshot_store(dataset_id, dataset.snapshot_id)
   if dataset.feature_type == FeatureType.profile:
-    latest = await in_read_pool(read_latest_cast, store, [variable.key for variable in selected], axis.key)
+    latest = await in_read_pool(read_latest_cast, store, [variable.key for variable in selected], axis.key, flags)
   else:
     names = {variable.key: has_axis(variable, axis) for variable in selected}
-    latest = await in_read_pool(read_latest, store, time_variable.key, names, axis.key if axis else None)
+    latest = await in_read_pool(read_latest, store, time_variable.key, names, axis.key if axis else None, flags)
 
   if depth is not None:
     await cut_to_period_depths(session, dataset_id, latest)

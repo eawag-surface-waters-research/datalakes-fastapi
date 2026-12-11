@@ -137,6 +137,38 @@ def test_latest_reads_back_over_several_blocks(monkeypatch):
   assert latest_values(ds, "time", {"temperature": False})["temperature"].values.tolist() == 7.0
 
 
+def test_latest_with_flags_is_the_last_value_not_flagged():
+  """A flagged value isn't valid. A flag that is missing, or not in the store, keeps the value. A flag of another shape is ignored."""
+  temperature = [[1.0, 2.0, 3.0], [4.0, 5.0, NAN], [6.0, 7.0, 8.0]]
+  temperature_qual = [[0.0, 0.0, 0.0], [1.0, NAN, 0.0], [1.0, 1.0, 1.0]]
+  ds = xr.Dataset(
+    {
+      "temperature": (("time", "depth"), temperature),
+      "temperature_qual": (("time", "depth"), temperature_qual),
+      "on_time": ("time", [1.0, 1.0, 1.0]),
+      "surface": ("time", [1.0, 2.0, 3.0]),
+    },
+    coords={"time": hours(0, 1, 2), "depth": [0.5, 1.0, 1.5]},
+  )
+  flags = {"temperature": ["temperature_qual", "on_time", "added_qual"], "surface": ["added_qual"]}
+  latest = latest_values(ds, "time", {"temperature": True, "surface": False, "temperature_qual": True}, "depth", flags)
+
+  assert latest["temperature"].time == hours(1)[0]
+  assert np.array_equal(latest["temperature"].values, [NAN, 5.0, NAN], equal_nan=True)
+  assert latest["surface"].values.tolist() == 3.0
+  assert latest["temperature_qual"].time == hours(2)[0]  # the flag itself isn't masked
+
+
+def test_latest_with_flags_reads_back_over_several_blocks(monkeypatch):
+  monkeypatch.setattr(coverage, "FIRST_READ_ROWS", 2)
+  values, flag = np.arange(100, dtype="float64"), np.ones(100)
+  flag[10] = 0
+  times = np.arange(100).astype("datetime64[h]").astype("datetime64[ns]")
+  ds = xr.Dataset({"temperature": ("time", values), "temperature_qual": ("time", flag)}, coords={"time": times})
+  latest = latest_values(ds, "time", {"temperature": False}, flags={"temperature": ["temperature_qual"]})
+  assert latest["temperature"].values.tolist() == 10.0
+
+
 def casts(sizes: list[int], **values: list[float]) -> xr.Dataset:
   """A profile store with casts of `sizes` samples, an hour apart, and the variables `values` on their samples."""
   samples = sum(sizes)
@@ -168,3 +200,12 @@ def test_an_empty_latest_cast_has_no_values():
 
 def test_no_casts_no_latest_values():
   assert latest_cast_values(casts([], temperature=[]), ["temperature"], "depth") == {"temperature": None}
+
+
+def test_latest_cast_with_flags_masks_its_flagged_values():
+  ds = casts([2, 2], temperature=[1.0, 2.0, 3.0, 4.0], temperature_qual=[0.0, 0.0, 0.0, 1.0], oxygen=[1.0, 2.0, 3.0, 4.0], oxygen_qual=[0, 0, 1, 1])
+  flags = {"temperature": ["temperature_qual"], "oxygen": ["oxygen_qual"]}
+  latest = latest_cast_values(ds, ["temperature", "oxygen"], "depth", flags)
+
+  assert np.array_equal(latest["temperature"].values, [3.0, NAN], equal_nan=True)
+  assert latest["oxygen"] is None  # every value of the latest cast is flagged: it's still the latest cast

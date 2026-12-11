@@ -126,6 +126,41 @@ def test_cast_coverage_has_the_casts_with_a_valid_value():
   assert cast_coverage(ds, ["temperature"]) == {"temperature": Recomputed([(at(times[0]), at(times[0])), (at(times[2]), at(times[2]))])}
 
 
+def test_with_flags_flagged_values_arent_valid():
+  """A flagged value isn't valid. A missing flag keeps the value, a flag of another shape or not in the store is ignored."""
+  times = every(10, 100)
+  temperature = np.full((100, 2), 5.0)
+  qual = np.zeros((100, 2))
+  qual[40:60] = 1  # flagged at every depth: a gap
+  qual[70:80, 0] = 1  # flagged at one depth: still valid at the other
+  qual[85:87] = np.nan  # missing flags
+  ds = xr.Dataset(
+    {"temperature": (("time", "depth"), temperature), "temperature_qual": (("time", "depth"), qual), "on_time": ("time", np.ones(100))},
+    coords={"time": times, "depth": [1.0, 2.0]},
+  )
+  flags = {"temperature": ["temperature_qual", "on_time", "added_qual"]}
+  assert time_series_coverage(ds, "time", ["temperature"], flags=flags) == {
+    "temperature": Recomputed([(at(times[0]), at(times[39])), (at(times[60]), at(times[99]))])
+  }
+
+
+def test_cast_coverage_with_flags_leaves_out_casts_with_only_flagged_values():
+  times = every(60 * 24, 3)
+  ds = xr.Dataset(
+    {
+      "profile_time": ("profile", times),
+      "row_size": ("profile", [2, 2, 1]),
+      "temperature": ("obs", [5.0, 5.0, 6.0, 6.0, 7.0]),
+      "temperature_qual": ("obs", [0.0, 1.0, 1.0, 1.0, np.nan]),
+    }
+  )
+  expected = Recomputed([(at(times[0]), at(times[0])), (at(times[2]), at(times[2]))])
+  assert cast_coverage(ds, ["temperature"], flags={"temperature": ["temperature_qual"]}) == {"temperature": expected}
+  # after a write from the second cast on, only the casts from there on are checked
+  updated = cast_coverage(ds, ["temperature"], at(times[1]), flags={"temperature": ["temperature_qual"]})
+  assert updated == {"temperature": Recomputed([(at(times[2]), at(times[2]))], since=at(times[1]))}
+
+
 # after a write that changed the data from a time on, only the coverage from there on is computed again
 
 
@@ -172,6 +207,27 @@ def test_updated_intervals_are_those_computed_from_scratch(monkeypatch, change):
     changed_from = at(old_times[row]) if row < 400 else at(times[400])
     updated = time_series_coverage(chain(times, values), "time", ["temperature"], {"temperature": stored}, changed_from)["temperature"]
     assert updated.applied_to(stored) == time_series_coverage(chain(times, values), "time", ["temperature"])["temperature"].intervals, (change, row)
+
+
+@pytest.mark.parametrize("change", ["append", "remove", "blank", "fill"])
+def test_updated_masked_intervals_are_those_computed_from_scratch(monkeypatch, change):
+  monkeypatch.setattr(coverage, "FIRST_READ_ROWS", 4)
+  old_times, old_values = irregular_chain()
+  flags = {"temperature": ["temperature_qual"]}
+
+  def flagged_chain(times: np.ndarray, values: np.ndarray) -> xr.Dataset:
+    qual = np.zeros(values.shape)
+    qual[200:260] = 1  # a long flagged gap
+    qual[20:300:5, 1] = 1
+    return chain(times, values).assign(temperature_qual=(("time", "depth"), qual))
+
+  stored = time_series_coverage(flagged_chain(old_times, old_values), "time", ["temperature"], flags=flags)["temperature"].intervals
+  for row in range(1, 400, 7) if change != "append" else [400]:
+    times, values = changed_data(old_times, old_values, row, change)
+    changed_from = at(old_times[row]) if row < 400 else at(times[400])
+    ds = flagged_chain(times, values)
+    updated = time_series_coverage(ds, "time", ["temperature"], {"temperature": stored}, changed_from, flags)["temperature"]
+    assert updated.applied_to(stored) == time_series_coverage(ds, "time", ["temperature"], flags=flags)["temperature"].intervals, (change, row)
 
 
 def test_a_late_change_replaces_only_the_last_intervals():

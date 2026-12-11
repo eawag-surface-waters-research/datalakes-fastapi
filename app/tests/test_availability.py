@@ -30,9 +30,9 @@ async def add_variable(
   return variable
 
 
-async def add_coverage(session, variable: Variable, intervals: list[tuple[datetime, datetime]]) -> None:
+async def add_coverage(session, variable: Variable, intervals: list[tuple[datetime, datetime]], masked: bool = False) -> None:
   for start, end in intervals:
-    session.add(Coverage(dataset_id=variable.dataset_id, variable_id=variable.id, start=start, end=end))
+    session.add(Coverage(dataset_id=variable.dataset_id, variable_id=variable.id, masked=masked, start=start, end=end))
   await session.commit()
 
 
@@ -85,6 +85,17 @@ async def test_intervals_of_a_variable(client, chain):
 
   response = await get_availability(client, chain.id, variable="oxygen")
   assert response.json()["intervals"] == [{"start": iso(at(2)), "end": iso(at(4))}]
+
+
+async def test_masked_intervals_leave_out_the_flagged_values(client, session, chain):
+  temperature = (await session.exec(select(Variable).where(Variable.dataset_id == chain.id, Variable.key == "temperature"))).one()
+  await add_coverage(session, temperature, [(at(1), at(2)), (at(20), at(25, 6))], masked=True)
+
+  response = await get_availability(client, chain.id, variable="temperature", mask="true")
+  assert response.status_code == 200, response.text
+  assert response.json()["intervals"] == [{"start": iso(at(1)), "end": iso(at(2))}, {"start": iso(at(20)), "end": iso(at(25, 6))}]
+  response = await get_availability(client, chain.id, variable="temperature")
+  assert response.json()["intervals"] == [{"start": iso(start), "end": iso(end)} for start, end in INTERVALS]  # unmasked by default
 
 
 async def test_intervals_overlapping_the_range_are_cut_to_it(client, chain):
@@ -252,6 +263,18 @@ async def test_first_and_last_are_cut_to_the_period(client, catalogue):
 
   # between two of the chain's intervals, and after its oxygen
   assert [dataset["dataset_id"] for dataset in await search(client, start="2024-03-10", end="2024-03-19")] == [ctd.id, station.id]
+
+
+async def test_with_mask_only_the_masked_coverage_counts(client, catalogue, session):
+  chain, station = catalogue["chain"], catalogue["station"]
+  temperature = (await session.exec(select(Variable).where(Variable.dataset_id == chain.id, Variable.key == "temperature"))).one()
+  await add_coverage(session, temperature, [(at(3), at(6))], masked=True)  # the chain's oxygen has no masked coverage here
+  assert await search(client, start="2024-03-01", end="2024-03-31", mask="true") == [listed(chain, at(3), at(6), LAKE_GENEVA)]
+  assert [dataset["dataset_id"] for dataset in await search(client, start="2024-03-01", end="2024-03-31")] == [
+    catalogue["ctd"].id,
+    chain.id,
+    station.id,
+  ]
 
 
 async def test_only_the_variables_of_the_parameter_count(client, catalogue, session):
