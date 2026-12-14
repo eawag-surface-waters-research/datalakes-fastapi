@@ -4,6 +4,7 @@ from fastapi import APIRouter, Body, Query
 from sqlalchemy import func, update
 from sqlmodel import col, select
 
+from app.auth import OWNER_RESPONSES, REQUIRE_OWNER, REQUIRE_USER, USER_RESPONSES
 from app.database import SessionDep
 from app.errors import ApiError, ErrorResponse, not_found
 from app.geometry import bounds
@@ -59,7 +60,11 @@ async def list_sites(
   response_model=SiteRead,
   status_code=201,
   summary="Create a site",
-  responses={422: {"model": ErrorResponse, "description": "The site is invalid, e.g. its type isn't in the `site_types` vocabulary."}},
+  dependencies=REQUIRE_USER,
+  responses={
+    **USER_RESPONSES,
+    422: {"model": ErrorResponse, "description": "The site is invalid, e.g. its type isn't in the `site_types` vocabulary."},
+  },
 )
 async def create_site(
   data: Annotated[SiteCreate, Body(openapi_examples={"river": {"summary": "A river station", "value": RIVER}})], session: SessionDep
@@ -102,7 +107,9 @@ async def get_site(site_id: int, session: SessionDep):
   "/{site_id}",
   response_model=SiteRead,
   summary="Update a site",
+  dependencies=REQUIRE_OWNER,
   responses={
+    **OWNER_RESPONSES,
     404: {"model": ErrorResponse, "description": "The site doesn't exist."},
     422: {"model": ErrorResponse, "description": "The change is invalid, e.g. a type that isn't in the `site_types` vocabulary."},
   },
@@ -146,7 +153,9 @@ async def update_site(
   "/{site_id}",
   status_code=204,
   summary="Delete a site",
+  dependencies=REQUIRE_OWNER,
   responses={
+    **OWNER_RESPONSES,
     204: {"description": "The site was deleted."},
     404: {"model": ErrorResponse, "description": "The site doesn't exist."},
     409: {

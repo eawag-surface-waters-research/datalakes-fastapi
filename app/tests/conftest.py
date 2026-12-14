@@ -91,6 +91,20 @@ async def worker_engine() -> AsyncGenerator[AsyncEngine]:
       await conn.execute(sa.text(f"DROP SCHEMA {schema} CASCADE"))
 
 
+@pytest.fixture
+async def worker_client(worker_engine) -> AsyncGenerator[AsyncClient]:
+  """An API client on the same committed schema as the worker, signed in as an owner."""
+
+  async def session():
+    async with AsyncSession(worker_engine) as session:
+      yield session
+
+  app.dependency_overrides[get_session] = session
+  async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=auth_headers()) as client:
+    yield client
+  app.dependency_overrides.clear()
+
+
 @pytest.fixture(autouse=True)
 def lock_class(monkeypatch) -> int:
   """Advisory locks are shared by the whole database, so each test uses its own, to never clash with a worker running on the dev database."""

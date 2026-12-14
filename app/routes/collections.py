@@ -6,6 +6,7 @@ from sqlalchemy import delete, func, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 
+from app.auth import OWNER_RESPONSES, REQUIRE_OWNER
 from app.database import SessionDep
 from app.enums import DatasetStatus
 from app.errors import ErrorResponse, not_found
@@ -63,7 +64,8 @@ async def list_collections(session: SessionDep, expand: Expand = True):
   response_model_exclude_unset=True,  # leaves out the site, which is never expanded here
   status_code=201,
   summary="Create a collection",
-  responses={422: {"model": ErrorResponse, "description": "The collection is invalid, e.g. its site doesn't exist."}},
+  dependencies=REQUIRE_OWNER,
+  responses={**OWNER_RESPONSES, 422: {"model": ErrorResponse, "description": "The collection is invalid, e.g. its site doesn't exist."}},
 )
 async def create_collection(
   data: Annotated[CollectionCreate, Body(openapi_examples={"lexplore": {"summary": "A platform at a site", "value": LEXPLORE}})],
@@ -111,7 +113,9 @@ async def get_collection(collection_id: int, session: SessionDep, expand: Expand
   response_model=CollectionDetail,
   response_model_exclude_unset=True,  # leaves out the site, which is never expanded here
   summary="Update a collection",
+  dependencies=REQUIRE_OWNER,
   responses={
+    **OWNER_RESPONSES,
     **NOT_FOUND_RESPONSE,
     422: {"model": ErrorResponse, "description": "The change is invalid, e.g. it points to a site that doesn't exist."},
   },
@@ -164,7 +168,8 @@ async def update_collection(
   "/{collection_id}",
   status_code=204,
   summary="Delete a collection",
-  responses={204: {"description": "The collection was deleted."}, **NOT_FOUND_RESPONSE},
+  dependencies=REQUIRE_OWNER,
+  responses={**OWNER_RESPONSES, 204: {"description": "The collection was deleted."}, **NOT_FOUND_RESPONSE},
 )
 async def delete_collection(collection_id: int, session: SessionDep):
   """

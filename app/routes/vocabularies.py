@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from sqlalchemy import ColumnElement, func, or_, update
 from sqlmodel import SQLModel, col, select
 
+from app.auth import OWNER_RESPONSES, REQUIRE_OWNER, REQUIRE_USER, USER_RESPONSES
 from app.database import SessionDep
 from app.enums import FeatureType, VariableRole, VocabularyName
 from app.errors import ApiError, ErrorResponse, format_validation_errors, not_found
@@ -189,7 +190,9 @@ async def list_vocabulary_entries(
   response_model=None,  # the shape of the entry depends on the vocabulary, so it is serialized here
   status_code=201,
   summary="Add an entry to a vocabulary",
+  dependencies=REQUIRE_USER,
   responses={
+    **USER_RESPONSES,
     201: {"model": VocabularyEntry, "description": "The entry was added."},
     **NOT_FOUND_RESPONSE,
     **ALREADY_EXISTS_RESPONSE,
@@ -240,7 +243,9 @@ async def create_vocabulary_entry(
   "/{vocabulary_name}/{entry_id}",
   response_model=None,  # the shape of the entry depends on the vocabulary, so it is serialized here
   summary="Update a vocabulary entry",
+  dependencies=REQUIRE_OWNER,
   responses={
+    **OWNER_RESPONSES,
     200: {"model": VocabularyEntry, "description": "The updated entry."},
     404: {"model": ErrorResponse, "description": "The vocabulary or the entry doesn't exist."},
     **ALREADY_EXISTS_RESPONSE,

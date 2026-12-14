@@ -5,6 +5,7 @@ from fastapi import APIRouter, Body, Response
 from fastapi.openapi.models import Example
 from sqlmodel import select
 
+from app.auth import REQUIRE_USER, USER_RESPONSES
 from app.backends import SOURCE_TYPES, SourceInput
 from app.database import SessionDep
 from app.enums import DatasetKind
@@ -49,6 +50,8 @@ async def list_source_types():
   Lists the backends a source can use, with the options each one accepts. Only these options are accepted, and anything else is rejected with 422.
 
   Sources are always read anonymously. No backend has an option for access keys, passwords or tokens, and none will be added.
+
+  **Access:** public.
   """
   return SOURCE_TYPES
 
@@ -57,7 +60,9 @@ async def list_source_types():
   "/sources/test",
   response_model=SourceTestResult,
   summary="Test a source without saving it",
+  dependencies=REQUIRE_USER,
   responses={
+    **USER_RESPONSES,
     200: {
       "description": "The result of the test.",
       "content": {
@@ -160,6 +165,8 @@ async def test_source(
   rclone lists a whole folder before returning any of it, so a folder with very many files (about 100,000) can time out.
   rclone applies the `include` patterns, so only the files a sync would fetch are listed.
   A folder without matching files is not an error: `ok` is `true` and `files` is empty.
+
+  **Access:** user.
   """
   return await probe_source(source)
 

@@ -11,11 +11,8 @@ from pathlib import Path
 
 import httpx
 import pytest
-from httpx import ASGITransport, AsyncClient
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.api import app
-from app.database import get_session
 from app.enums import FileStatus
 from app.export_bucket import run, upload
 from app.export_settings import export_bucket
@@ -29,20 +26,6 @@ SECRET = "test-admin-secret"
 def filesystem(tmp_path, monkeypatch) -> Path:
   monkeypatch.setenv("FILESYSTEM", str(tmp_path))
   return tmp_path
-
-
-@pytest.fixture
-async def worker_client(worker_engine) -> AsyncGenerator[AsyncClient]:
-  """An API client on the same committed schema as the worker."""
-
-  async def session():
-    async with AsyncSession(worker_engine) as session:
-      yield session
-
-  app.dependency_overrides[get_session] = session
-  async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-    yield client
-  app.dependency_overrides.clear()
 
 
 @pytest.fixture

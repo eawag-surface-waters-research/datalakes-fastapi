@@ -229,7 +229,16 @@ async def current_owner(user: UserDep) -> CurrentUser:
 
 OwnerDep = Annotated[CurrentUser, Depends(current_owner)]
 
-AUTH_RESPONSES: dict[int | str, dict[str, Any]] = {
-  401: {"model": ErrorResponse, "description": "Not signed in (`not_authenticated`), or the token is invalid or has expired (`invalid_token`)."},
-  403: {"model": ErrorResponse, "description": "Signed in, but not allowed to do this."},
+# For the routes: `dependencies=REQUIRE_USER` and `responses={**USER_RESPONSES, ...}`, or the same for owners.
+REQUIRE_USER = [Depends(current_user)]
+REQUIRE_OWNER = [Depends(current_owner)]
+
+NOT_SIGNED_IN: dict[str, Any] = {
+  "model": ErrorResponse,
+  "description": "Not signed in (`not_authenticated`), or the token is invalid or has expired (`invalid_token`).",
+}
+USER_RESPONSES: dict[int | str, dict[str, Any]] = {401: NOT_SIGNED_IN}
+OWNER_RESPONSES: dict[int | str, dict[str, Any]] = {
+  401: NOT_SIGNED_IN,
+  403: {"model": ErrorResponse, "description": "Signed in, but not an owner (`owner_only`)."},
 }

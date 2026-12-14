@@ -3,7 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Form
 
 from app import auth
-from app.auth import AUTH_RESPONSES, UserDep
+from app.auth import USER_RESPONSES, UserDep
 from app.errors import ErrorResponse
 from app.schemas import CurrentUser, TokenResponse
 
@@ -38,7 +38,7 @@ async def github_token(
   return TokenResponse(access_token=token, expires_in=expires_in, user=user)
 
 
-@router.get("/me", response_model=CurrentUser, summary="Get the signed-in user", responses={401: AUTH_RESPONSES[401]})
+@router.get("/me", response_model=CurrentUser, summary="Get the signed-in user", responses=USER_RESPONSES)
 async def me(user: UserDep):
   """
   The signed-in user and their role, from the token.

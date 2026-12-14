@@ -59,8 +59,8 @@ info:
     | Role | Who | Can |
     |---|---|---|
     | Public | Anyone, without signing in | Read published datasets, drafts by ID, data, availability and downloads |
-    | User | A member of the Datalakes GitHub team | Everything public, plus create datasets and modify the ones they created |
-    | Owner | A maintainer of the Datalakes GitHub team | Everything, on all datasets, plus the maintenance endpoints |
+    | User | A member of the Datalakes GitHub team | Everything public, plus create draft datasets and modify the ones they created, add sites and vocabulary entries, and add their datasets to collections |
+    | Owner | A maintainer of the Datalakes GitHub team | Everything, on all datasets, plus publishing datasets, changing their creator, editing sites, vocabulary entries and collections, and the maintenance endpoints |
     | Sync token | External sync-triggering systems, one token per dataset | Trigger a sync of that one dataset |
 
 servers:
@@ -257,7 +257,7 @@ paths:
       operationId: createDataset
       summary: Create a dataset
       description: |
-        Creates a dataset. New datasets are drafts unless `status` says otherwise, so they can be set up before they're listed.
+        Creates a dataset. New datasets are always drafts, so they can be set up before they're listed. An owner publishes them with `PUT /datasets/{dataset_id}/status`.
 
         - A **data dataset** (`kind: data`, the default) gets its variables and source afterwards, through their own endpoints.
         - A **link dataset** (`kind: link`) only describes data shown elsewhere. It needs `external_url`, and can't have variables or a source.
@@ -266,7 +266,7 @@ paths:
 
         The response has the IDs of the site, contact person, organisation and license only. `GET /datasets/{dataset_id}` returns them in full.
 
-        **Access:** user. The creator can then modify the dataset.
+        **Access:** user. Whoever creates the dataset becomes its creator (`created_by`) and can then modify it.
       requestBody:
         required: true
         content:
@@ -297,7 +297,6 @@ paths:
                 value:
                   title: Lake Geneva 3D hydrodynamic model
                   description: Delft3D-Flow simulation of Lake Geneva, with forecasts. Shown on Alplakes.
-                  status: published
                   kind: link
                   external_url: https://www.alplakes.eawag.ch/geneva
                   site_id: 1
@@ -384,8 +383,8 @@ paths:
       description: |
         Only the fields sent are changed, and the others stay as they are. `null` clears a field. Every change increases `version`.
 
-        - Publish a draft with `{"status": "published"}`, or hide a dataset again with `{"status": "draft"}`.
         - `kind` can't be changed. A link dataset can't lose its `external_url`.
+        - The status and the creator have their own endpoints, for owners only: `PUT /datasets/{dataset_id}/status` and `PUT /datasets/{dataset_id}/creator`.
 
         The response has the IDs of the site, contact person, organisation and license only.
 
@@ -397,10 +396,10 @@ paths:
             schema:
               $ref: "#/components/schemas/DatasetUpdate"
             examples:
-              publish:
-                summary: Publish a draft
+              description:
+                summary: Change the description
                 value:
-                  status: published
+                  description: Monthly CTD casts at the deepest point of Lake Geneva (SHL2), from the surface to 309 m, since 1957.
       responses:
         "200":
           description: The updated dataset.
@@ -409,13 +408,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/DatasetDetail"
               examples:
-                published:
-                  summary: The draft dataset, published
+                updated:
+                  summary: The draft dataset, with its new description
                   value:
                     id: 512
                     title: Lake Geneva CTD casts at SHL2
-                    description: Monthly CTD casts at the deepest point of Lake Geneva (SHL2), from the surface to 309 m.
-                    status: published
+                    description: Monthly CTD casts at the deepest point of Lake Geneva (SHL2), from the surface to 309 m, since 1957.
+                    status: draft
                     kind: data
                     external_url: null
                     feature_type: profile
@@ -465,6 +464,81 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+
+  /datasets/{dataset_id}/status:
+    parameters:
+      - $ref: "#/components/parameters/dataset_id"
+    put:
+      tags: [Datasets]
+      operationId: setDatasetStatus
+      summary: Publish or unpublish a dataset
+      description: |
+        Sets the dataset's status: `published` lists it in `GET /datasets`, `draft` leaves it out of lists again. Setting the status it already has changes nothing. Otherwise `version` increases.
+
+        The response has the IDs of the site, contact person, organisation and license only.
+
+        **Access:** owner.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DatasetStatusUpdate"
+            examples:
+              publish:
+                summary: Publish a draft
+                value:
+                  status: published
+              unpublish:
+                summary: Hide a dataset from lists again
+                value:
+                  status: draft
+      responses:
+        "200":
+          description: The dataset with its new status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatasetDetail"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /datasets/{dataset_id}/creator:
+    parameters:
+      - $ref: "#/components/parameters/dataset_id"
+    put:
+      tags: [Datasets]
+      operationId: setDatasetCreator
+      summary: Change a dataset's creator
+      description: |
+        Hands the dataset to another user, e.g. when its creator leaves: the new creator can modify it, and the old one no longer can. `null` leaves the dataset to owners only, like the datasets migrated from the old system. Increases `version`.
+
+        The ID isn't checked against GitHub: get it from `https://api.github.com/users/{login}`, or from `GET /auth/me` when the person is signed in.
+
+        The response has the IDs of the site, contact person, organisation and license only.
+
+        **Access:** owner.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DatasetCreatorUpdate"
+            example:
+              created_by: 4182730
+      responses:
+        "200":
+          description: The dataset with its new creator.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatasetDetail"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
 
   # ---------------------------------------------------------------------------
   # Variables
@@ -1309,7 +1383,7 @@ paths:
       description: |
         Adds a dataset to a collection. Adding a dataset that's already in the collection does nothing, so the request can be repeated safely. A dataset can be in several collections. Drafts and link datasets can be added too. Increases the dataset's `version`, since its metadata includes its collections.
 
-        **Access:** owner.
+        **Access:** user (own datasets) or owner. A user can add their datasets to any collection.
       responses:
         "204":
           description: The dataset is in the collection.
@@ -1322,7 +1396,7 @@ paths:
       description: |
         Removes a dataset from a collection. The dataset itself is not deleted. Removing a dataset that isn't in the collection does nothing. Increases the dataset's `version`, since its metadata includes its collections.
 
-        **Access:** owner.
+        **Access:** user (own datasets) or owner.
       responses:
         "204":
           description: The dataset is not in the collection.
@@ -2310,7 +2384,7 @@ paths:
       description: |
         Lists the jobs of one dataset, newest first: what was synced or rebuilt, and what failed.
 
-        **Access:** public.
+        **Access:** owner. Anyone can read a single job with `GET /jobs/{job_id}`.
       parameters:
         - $ref: "#/components/parameters/job_status"
         - $ref: "#/components/parameters/job_type"
@@ -3413,7 +3487,7 @@ paths:
       description: |
         Increases the dataset's `version` by one. Cached responses are keyed by version, so the next request for this dataset is computed afresh and the `ETag` changes.
 
-        **Access:** owner.
+        **Access:** user (own datasets) or owner.
       responses:
         "200":
           description: The dataset's new version.
@@ -4205,12 +4279,6 @@ components:
         description:
           type: [string, "null"]
           examples: [Water temperature from 0.5 m to 110 m below the LéXPLORE platform on Lake Geneva, every 10 minutes.]
-        status:
-          type: string
-          enum: [published, draft]
-          description: |
-            - `published`: listed by `GET /datasets`.
-            - `draft`: left out of lists, but can be read by ID. Use it for test and work-in-progress datasets.
         external_url:
           type: [string, "null"]
           format: uri
@@ -4294,21 +4362,31 @@ components:
                 - `link`: only metadata and an `external_url`, e.g. a model shown on Alplakes. No source, variables, sync or data.
 
                 Can't be changed later.
-            status:
-              type: string
-              enum: [published, draft]
-              default: draft
 
     DatasetUpdate:
-      description: Changes to a dataset. Only the fields sent are changed, and `null` clears a field.
+      description: Changes to a dataset. Only the fields sent are changed, and `null` clears a field. The status and the creator have their own endpoints.
       allOf:
         - $ref: "#/components/schemas/DatasetBase"
-        - type: object
-          properties:
-            created_by:
-              type: [integer, "null"]
-              description: The GitHub user ID of the dataset's creator. Only owners can change it, e.g. to hand a dataset to someone else. Everyone else gets 403 when they send it.
-              examples: [4182730]
+
+    DatasetStatusUpdate:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [published, draft]
+          description: |
+            - `published`: listed by `GET /datasets`.
+            - `draft`: left out of lists, but can be read by ID.
+
+    DatasetCreatorUpdate:
+      type: object
+      required: [created_by]
+      properties:
+        created_by:
+          type: [integer, "null"]
+          description: The GitHub user ID of the new creator, or `null` to leave the dataset to owners only.
+          examples: [4182730]
 
     Dataset:
       description: A dataset, as listed.
@@ -4349,6 +4427,14 @@ components:
             id:
               type: integer
               examples: [123]
+            status:
+              type: string
+              enum: [published, draft]
+              description: |
+                - `published`: listed by `GET /datasets`.
+                - `draft`: left out of lists, but can be read by ID. Use it for test and work-in-progress datasets.
+
+                New datasets are drafts. Owners change the status with `PUT /datasets/{dataset_id}/status`.
             kind:
               type: string
               enum: [data, link]
@@ -4389,7 +4475,7 @@ components:
             created_by:
               type: [integer, "null"]
               description: |
-                The GitHub user ID of whoever added the dataset. It decides who may modify the dataset: users can modify only the datasets they created, and owners can modify all of them.
+                The GitHub user ID of whoever added the dataset. It decides who may modify the dataset: users can modify only the datasets they created, and owners can modify all of them. `null` for datasets migrated from the old system, which only owners can modify. Owners change it with `PUT /datasets/{dataset_id}/creator`.
               examples: [4182730]
             parameters:
               type: array

@@ -4,6 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 from sqlmodel import col, select
 
+from app.auth import OWNER_RESPONSES, REQUIRE_OWNER
 from app.database import SessionDep
 from app.enums import JobStatus, JobType
 from app.errors import ApiError, ErrorResponse, not_found
@@ -69,7 +70,8 @@ async def find_jobs(session: SessionDep, *, dataset_id: int | None = None, statu
   "/jobs",
   response_model=list[JobRead],
   summary="List all jobs",
-  responses={200: {"content": {"application/json": {"example": [FAILED_JOB_EXAMPLE]}}}},
+  dependencies=REQUIRE_OWNER,
+  responses={**OWNER_RESPONSES, 200: {"content": {"application/json": {"example": [FAILED_JOB_EXAMPLE]}}}},
 )
 async def list_jobs(session: SessionDep, status: StatusFilter = None, type: TypeFilter = None):
   """
@@ -92,7 +94,9 @@ async def list_jobs(session: SessionDep, status: StatusFilter = None, type: Type
   "/datasets/{dataset_id}/jobs",
   response_model=list[JobRead],
   summary="List a dataset's jobs",
+  dependencies=REQUIRE_OWNER,
   responses={
+    **OWNER_RESPONSES,
     200: {"content": {"application/json": {"example": [QUEUED_JOB_EXAMPLE, FAILED_JOB_EXAMPLE]}}},
     404: {"model": ErrorResponse, "description": "The dataset doesn't exist."},
   },
@@ -101,7 +105,7 @@ async def list_dataset_jobs(dataset_id: int, session: SessionDep, status: Status
   """
   Lists the jobs of one dataset, newest first.
 
-  **Access:** public.
+  **Access:** owner. Anyone can read a single job with `GET /jobs/{job_id}`.
   """
   if await session.get(Dataset, dataset_id) is None:
     raise not_found("Dataset", dataset_id)
@@ -112,7 +116,9 @@ async def list_dataset_jobs(dataset_id: int, session: SessionDep, status: Status
   "/jobs/clear-queue",
   response_model=list[JobRead],
   summary="Clear the job queue",
+  dependencies=REQUIRE_OWNER,
   responses={
+    **OWNER_RESPONSES,
     200: {
       "description": "The jobs that were cancelled. Empty if no job was queued.",
       "content": {
@@ -122,7 +128,7 @@ async def list_dataset_jobs(dataset_id: int, session: SessionDep, status: Status
           ]
         }
       },
-    }
+    },
   },
 )
 async def clear_queue(session: SessionDep):

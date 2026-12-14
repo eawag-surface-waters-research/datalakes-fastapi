@@ -1,36 +1,17 @@
 import asyncio
-from collections.abc import AsyncGenerator
 
 import pytest
 import sqlalchemy as sa
-from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel import col
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-import app.models
-from app.api import app
-from app.database import get_session
 from app.enums import JobStatus, JobType
 from app.models import Job
 from app.worker import JobContext, enqueue
 from app.worker.handlers import Handler, NoParams
 from app.worker.queue import MAX_RESTARTS, claim, recover_orphans
-
-
-@pytest.fixture
-async def worker_client(worker_engine) -> AsyncGenerator[AsyncClient]:
-  """An API client on the same committed schema as the worker."""
-
-  async def session():
-    async with AsyncSession(worker_engine) as session:
-      yield session
-
-  app.dependency_overrides[get_session] = session
-  async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-    yield client
-  app.dependency_overrides.clear()
 
 
 async def queue(engine: AsyncEngine, type: JobType = JobType.test, **params) -> int:

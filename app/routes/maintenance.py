@@ -7,6 +7,7 @@ from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 
+from app.auth import OWNER_RESPONSES, REQUIRE_OWNER
 from app.database import SessionDep
 from app.enums import DatasetKind, JobStatus, JobType, RegenerateRunStatus
 from app.errors import ApiError, ErrorResponse, not_found
@@ -17,9 +18,9 @@ from app.schemas.jobs import RegenerateFailure, RegenerateRequest, RegenerateRun
 from app.schemas.maintenance import SyncTokenCreated
 from app.worker.queue import JOB_LOCK_CLASS, append_log, enqueue
 
-router = APIRouter(prefix="/admin/regenerate", tags=["Maintenance"])
+router = APIRouter(prefix="/admin/regenerate", tags=["Maintenance"], dependencies=REQUIRE_OWNER, responses=OWNER_RESPONSES)
 datasets_router = APIRouter(prefix="/datasets", tags=["Maintenance"])
-admin_router = APIRouter(prefix="/admin", tags=["Maintenance"])
+admin_router = APIRouter(prefix="/admin", tags=["Maintenance"], dependencies=REQUIRE_OWNER, responses=OWNER_RESPONSES)
 
 REGENERATE_LOCK = JOB_LOCK_CLASS + 1  # key of the pg advisory lock that lets only one request at a time start a run. Can be any integer.
 

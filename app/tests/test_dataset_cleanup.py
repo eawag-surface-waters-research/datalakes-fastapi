@@ -1,16 +1,12 @@
 """The dataset_cleanup job, which deletes the files of a deleted dataset."""
 
-from collections.abc import AsyncGenerator
 from pathlib import Path
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.api import app
-from app.database import get_session
 from app.enums import JobStatus, JobType
 from app.models import Dataset, Job
 from app.worker import enqueue
@@ -20,20 +16,6 @@ from app.worker import enqueue
 def filesystem(tmp_path, monkeypatch) -> Path:
   monkeypatch.setenv("FILESYSTEM", str(tmp_path))
   return tmp_path
-
-
-@pytest.fixture
-async def worker_client(worker_engine) -> AsyncGenerator[AsyncClient]:
-  """An API client on the same committed schema as the worker."""
-
-  async def session():
-    async with AsyncSession(worker_engine) as session:
-      yield session
-
-  app.dependency_overrides[get_session] = session
-  async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-    yield client
-  app.dependency_overrides.clear()
 
 
 def write_archive(filesystem: Path, dataset_id: int) -> Path:
