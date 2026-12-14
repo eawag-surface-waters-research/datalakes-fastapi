@@ -141,6 +141,51 @@ def test_casts_with_the_same_time_keep_the_file_that_sorts_last(filesystem):
   assert casts_of(load(repo)) == [[3.0, 4.0, 5.0]]
 
 
+def test_batches_write_the_same_as_one_write(filesystem, monkeypatch):
+  files = [cast_file(filesystem / f"{i}.nc", NEW_YEAR_2024 + i * DAY, [float(i)] * (i + 1)) for i in range(3)]
+  files.append(cast_file(filesystem / "z.nc", NEW_YEAR_2024 + DAY, [10.0]))  # the same time as 1.nc, sorts after it
+  whole, _, _ = commit(1, files)
+  monkeypatch.setattr(cast_store, "WRITE_BATCH_BYTES", 1)  # a batch per cast, but casts with the same time stay together
+  batched, _, written = commit(2, files)
+
+  assert written.rows == 3
+  assert written.warnings == ["from 2024-01-02: 1 casts have the same time as another file's, kept the file that sorts last by path"]
+  assert load(batched).identical(load(whole))
+  assert casts_of(load(batched)) == [[0.0], [10.0], [2.0, 2.0, 2.0]]
+
+
+def test_casts_are_rewritten_in_place_in_batches(filesystem, monkeypatch):
+  files = [cast_file(filesystem / f"{i}.nc", NEW_YEAR_2024 + i * DAY, [float(i)] * 2) for i in range(4)]
+  commit(1, files)
+
+  monkeypatch.setattr(cast_store, "WRITE_BATCH_BYTES", 1)
+  corrected = [cast_file(filesystem / f"{i}.nc", NEW_YEAR_2024 + i * DAY, [10.0 * i] * 2) for i in (1, 2)]
+  repo, after, written = rewrite(1, [files[0], *corrected, files[3]], corrected[0].time_start, corrected[1].time_end)
+  assert written is not None and written.rows == 2
+  assert casts_of(load(repo, after)) == [[0.0] * 2, [10.0] * 2, [20.0] * 2, [3.0] * 2]
+
+
+def test_a_rewrite_stopped_after_a_batch_is_replaced_by_writing_from_its_start(filesystem, monkeypatch):
+  # what `write_changes` does when the in-place rewrite fails: it writes everything from the start on, in the same session
+  files = [cast_file(filesystem / f"{i}.nc", NEW_YEAR_2024 + i * DAY, [float(i)] * 2) for i in range(4)]
+  commit(1, files)
+  monkeypatch.setattr(cast_store, "WRITE_BATCH_BYTES", 1)
+  files[1] = cast_file(filesystem / "1.nc", NEW_YEAR_2024 + DAY, [10.0] * 2)  # same shape: written in place
+  files[2] = cast_file(filesystem / "2.nc", NEW_YEAR_2024 + 2 * DAY, [20.0] * 3)  # one more sample: stops the rewrite
+
+  repo = open_or_create_repo(1)
+  session = repo.writable_session(BRANCH)
+  assert rewrite_casts(session, files, CAST_VARIABLES, files[1].time_start, files[2].time_end) is None
+  assert session.has_uncommitted_changes  # the first batch was written in place
+  written = write_casts(session, files, CAST_VARIABLES, files[1].time_start)
+  session.commit("from the start")
+
+  assert written.rows == 3
+  ds = load(repo)
+  assert casts_of(ds) == [[0.0] * 2, [10.0] * 2, [20.0] * 3, [3.0] * 2]
+  assert ds.sizes == {"obs": 9, "profile": 4}
+
+
 def test_appending_a_cast_rewrites_only_the_last_chunks(filesystem, small_chunks):
   # 3 casts of 3 samples: 9 samples, in chunks of 4
   files = [cast_file(filesystem / f"{i}.nc", NEW_YEAR_2024 + i * DAY, [float(i)] * 3) for i in range(3)]

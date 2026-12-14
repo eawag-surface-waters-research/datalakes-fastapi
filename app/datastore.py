@@ -10,6 +10,8 @@ The repository's root group is one xarray dataset with:
 Two ways to write:
 - `write`: the whole dataset (`start=None`) or everything from `start` on: the store is cut at `start` and the files are read again from there and appended. The chunks before `start` stay as they are.
 - `rewrite_region`: the time steps between `start` and `end` in place, when the files still have exactly those time steps. Only the chunks of that range are written.
+
+Both read the files' times first, then the data in time ranges of about `WRITE_BATCH_BYTES` to bound memory.
 """
 
 from collections.abc import Sequence
@@ -32,6 +34,7 @@ from app.schemas.variables import VariableCommon
 CHUNK_BYTES = 256 * 1024  # uncompressed bytes per chunk of a variable
 TIME_CHUNK_BYTES = 1024 * 1024  # the time coordinate is read whole whenever the store is opened, so its chunks are larger
 TIME_UNITS = "nanoseconds since 1970-01-01"  # exact for any datetime64[ns]
+WRITE_BATCH_BYTES = 256 * 1024 * 1024  # float64 bytes of data combined and written at once. A write needs a bit more than this in memory
 
 
 @dataclass
@@ -41,6 +44,16 @@ class SourceFile:
   path: Path
   time_start: datetime
   time_end: datetime
+
+
+@dataclass
+class FileTimes:
+  """The times of a file's time steps in the time range being written"""
+
+  path: Path
+  times: np.ndarray  # datetime64[ns], not empty
+  first: np.datetime64  # the earliest and latest of them
+  last: np.datetime64
 
 
 @dataclass
@@ -79,33 +92,28 @@ def write(
     lower = _datetime64(start)
     _truncate(session, time_name, lower)  # the store at `start` so that the files are read again from there and appended
 
-  relevant_files = [file for file in files if lower is None or _datetime64(file.time_end) >= lower]
+  relevant_files = [file.path for file in files if lower is None or _datetime64(file.time_end) >= lower]
+  file_times = read_file_times(relevant_files, variables, feature_type, lower, None)
   rows, warnings = 0, []
   is_data_written = not is_full_data_range
 
-  if relevant_files:
-    first = lower if lower is not None else min(_datetime64(file.time_start) for file in relevant_files)
-    last = max(_datetime64(file.time_end) for file in relevant_files)
+  for window_start, window_end in _windows(file_times, _step_bytes(variables, feature_type, axis)):
+    combined_dataset, window_warnings = combine(
+      _overlapping(file_times, window_start, window_end), variables, feature_type, window_start, window_end, axis
+    )
+    warnings += window_warnings
+    if combined_dataset is None:
+      continue
 
-    for window_start, window_end in _years(first, last):  # batch files by year to keep memory usage low
-      window_start = max(window_start, first)
-      relevant_file_paths = [
-        file.path for file in relevant_files if _datetime64(file.time_start) < window_end and _datetime64(file.time_end) >= window_start
-      ]
-      combined_dataset, window_warnings = combine(relevant_file_paths, variables, feature_type, window_start, window_end, axis)
-      warnings += window_warnings
-
-      if combined_dataset is None:
-        continue
-
-      if is_data_written:
-        # data has already been written, so this is an append
-        to_icechunk(combined_dataset, session, append_dim=time_name, mode="a-")  # mode "a-" leaves the second axis alone
-      else:
-        # this is the first data written, so the store is empty and we can write it as a new dataset
-        to_icechunk(combined_dataset, session, mode="w", encoding=_encoding(combined_dataset, time_name))
-        is_data_written = True
-      rows += combined_dataset.sizes[time_name]
+    if is_data_written:
+      # data has already been written, so this is an append
+      to_icechunk(combined_dataset, session, append_dim=time_name, mode="a-")  # mode "a-" leaves the second axis alone
+    else:
+      # this is the first data written, so the store is empty and we can write it as a new dataset
+      to_icechunk(combined_dataset, session, mode="w", encoding=_encoding(combined_dataset, time_name))
+      is_data_written = True
+    rows += combined_dataset.sizes[time_name]
+    del combined_dataset  # free the window's data before the next one is combined
 
   return _extents(session, rows, warnings, variables, feature_type)
 
@@ -132,26 +140,84 @@ def rewrite_region(
   lower, upper = _datetime64(start), _datetime64(end)
   times = store[time_name].values
   first, last = int(np.searchsorted(times, lower, side="left")), int(np.searchsorted(times, upper, side="right"))
-  relevant_files = [file for file in files if _datetime64(file.time_start) <= upper and _datetime64(file.time_end) >= lower]
-  combined_dataset, warnings = combine([file.path for file in relevant_files], variables, feature_type, lower, upper + np.timedelta64(1, "ns"), axis)
+  relevant_files = [file.path for file in files if _datetime64(file.time_start) <= upper and _datetime64(file.time_end) >= lower]
+  file_times = read_file_times(relevant_files, variables, feature_type, lower, upper + np.timedelta64(1, "ns"))
 
-  new_times = np.array([], dtype="datetime64[ns]") if combined_dataset is None else combined_dataset[time_name].values
-  if not np.array_equal(new_times, times[first:last]) or (
-    combined_dataset is not None and not set(combined_dataset.data_vars) <= set(store.data_vars)
-  ):
-    # the files don't have exactly the time steps of the store in that range, so we can't rewrite it
+  # checked before anything is written: the files must have exactly the store's time steps in the range, and no variable it doesn't have
+  new_times = np.unique(np.concatenate([file.times for file in file_times])) if file_times else np.array([], dtype="datetime64[ns]")
+  if not np.array_equal(new_times, times[first:last]) or not _data_names(variables, feature_type) <= set(store.data_vars):
     return None
 
-  if combined_dataset is not None:
-    axis_var = axis_variable(variables, feature_type)
+  axis_var = axis_variable(variables, feature_type)
+  warnings: list[str] = []
+  for window_start, window_end in _windows(file_times, _step_bytes(variables, feature_type, axis)):
+    combined_dataset, window_warnings = combine(
+      _overlapping(file_times, window_start, window_end), variables, feature_type, window_start, window_end, axis
+    )
+    warnings += window_warnings
+    if combined_dataset is None:
+      continue
     region = combined_dataset.drop_vars([axis_var.key] if axis_var is not None else [])  # the second axis is not written
-    to_icechunk(region, session, region={time_name: slice(first, last)}, mode="r+")
+    rows = slice(int(np.searchsorted(times, window_start)), int(np.searchsorted(times, window_end)))  # the window's time steps in the store
+    to_icechunk(region, session, region={time_name: rows}, mode="r+")
+    del combined_dataset, region
 
   return _extents(session, len(new_times), warnings, variables, feature_type)
 
 
+def read_file_times(
+  paths: Sequence[Path], variables: Sequence[VariableCommon], feature_type: FeatureType, start: np.datetime64 | None, end: np.datetime64 | None
+) -> list[FileTimes]:
+  """The times of each file's time steps from `start` to `end`. Files without any are left out."""
+  file_times = []
+  for path in sorted(paths):
+    times = read_times(path, variables, feature_type, start, end)
+    if len(times):
+      file_times.append(FileTimes(path=path, times=times, first=times.min(), last=times.max()))
+  return file_times
+
+
+def _windows(file_times: Sequence[FileTimes], step_bytes: int) -> list[tuple[np.datetime64, np.datetime64]]:
+  """
+  Time ranges (start, end excluded) that together hold every time step of the files, each with about `WRITE_BATCH_BYTES` of data.
+  """
+  if not file_times:
+    return []
+
+  times = np.sort(np.concatenate([file.times for file in file_times]))
+  steps = max(1, WRITE_BATCH_BYTES // step_bytes)
+  starts = np.unique(times[::steps])  # unique, as a time in several files can start several ranges
+  ends = np.append(starts[1:], times[-1] + np.timedelta64(1, "ns"))
+  return list(zip(starts, ends, strict=True))
+
+
+def _overlapping(file_times: Sequence[FileTimes], start: np.datetime64, end: np.datetime64) -> list[FileTimes]:
+  """The files with time steps from `start` to `end`"""
+  return [file for file in file_times if file.first < end and file.last >= start]
+
+
+def _data_names(variables: Sequence[VariableCommon], feature_type: FeatureType) -> set[str]:
+  """The keys of the variables that are written as arrays on time: all but the time and the second axis."""
+  time_var, axis_var = time_variable(variables), axis_variable(variables, feature_type)
+  return {variable.key for variable in variables if variable is not time_var and variable is not axis_var}
+
+
+def _step_bytes(variables: Sequence[VariableCommon], feature_type: FeatureType, axis: np.ndarray | None) -> int:
+  """The bytes of one time step in the store: 8 for each value of the variables on time, one per value of the second axis if they have it."""
+  time_var, axis_var = time_variable(variables), axis_variable(variables, feature_type)
+  axis_dim = axis_var.dimensions[0] if axis_var is not None and axis_var.dimensions else None
+  values = 0
+  for variable in variables:
+    if variable is time_var or variable is axis_var:
+      # the time and the second axis are not counted, as they don't have values per time step
+      continue
+    values += len(axis) if axis is not None and axis_dim in variable.dimensions else 1
+
+  return 8 * max(1, values)
+
+
 def combine(
-  paths: Sequence[Path],
+  file_times: Sequence[FileTimes],
   variables: Sequence[VariableCommon],
   feature_type: FeatureType,
   start: np.datetime64,
@@ -159,7 +225,7 @@ def combine(
   axis: np.ndarray | None,
 ) -> tuple[xr.Dataset | None, list[str]]:
   """
-  The data of the files in `paths` from `start` to `end` (excluded), sorted by time, every variable as float64.
+  The data of the files from `start` to `end` (excluded), sorted by time, every variable as float64.
   A time step that's in several files (or several times in one) keeps the values of the file that sorts last by path.
   `None` if no file has data in the range.
 
@@ -169,15 +235,15 @@ def combine(
   time_name = time_variable(variables).key
   axis_var = axis_variable(variables, feature_type)
 
-  # 1. the time steps of each file in the range, without reading any values
-  file_times = [(path, read_times(path, variables, feature_type, start, end)) for path in sorted(paths)]
-  file_times = [(path, times) for path, times in file_times if len(times)]
-  if not file_times:
+  # 1. the time steps of each file in the range
+  in_range = [(file.path, file.times[(file.times >= start) & (file.times < end)]) for file in sorted(file_times, key=lambda file: file.path)]
+  in_range = [(path, times) for path, times in in_range if len(times)]
+  if not in_range:
     return None, []
 
   # 2. where each file's time steps go: sorted by time, and of a time step that's in more than one file, only the last one by path.
   # A stable sort keeps the time steps of a later file after those of an earlier one, so the last of equal times is the one kept
-  all_times = np.concatenate([times for _, times in file_times])
+  all_times = np.concatenate([times for _, times in in_range])
   order = np.argsort(all_times, kind="stable")
   sorted_times = all_times[order]
   duplicated = np.append(sorted_times[:-1] == sorted_times[1:], False)  # equal times are next to each other once sorted
@@ -194,7 +260,7 @@ def combine(
   data: dict[str, tuple[tuple, np.ndarray, dict]] = {}  # variable key -> (dims, values, attrs)
   coords: dict[str, tuple[tuple, np.ndarray, dict]] = {}
   offset = 0
-  for path, expected_times in file_times:
+  for path, expected_times in in_range:
     ds = read_file(path, variables, feature_type, start, end)
     if not np.array_equal(ds[time_name].values, expected_times):
       raise DataError(f"{path.name}: the file changed while it was read")
@@ -314,12 +380,6 @@ def array_names(session: Session) -> set[str]:
     return set(zarr.open_group(session.store, mode="r").array_keys())
   except GroupNotFoundError:
     return set()
-
-
-def _years(first: np.datetime64, last: np.datetime64) -> list[tuple[np.datetime64, np.datetime64]]:
-  """The calendar years (UTC) from the one of `first` to the one of `last`, each as (start, end excluded)."""
-  first_year, last_year = int(str(first)[:4]), int(str(last)[:4])
-  return [(np.datetime64(f"{year}-01-01", "ns"), np.datetime64(f"{year + 1}-01-01", "ns")) for year in range(first_year, last_year + 1)]
 
 
 def _datetime64(value: datetime) -> np.datetime64:

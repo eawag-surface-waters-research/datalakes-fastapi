@@ -10,10 +10,10 @@ There are two ways to write:
 - `write_casts`: all casts (`start=None`) or the casts from `start` on: the store is cut before the first cast at or after `start`, and the files' casts from there on are read again and appended. The chunks before stay as they are.
 - `rewrite_casts`: the casts between `start` and `end` in place, when the files still have exactly those casts with the same number of samples. Only the chunks of those casts are written.
 
-A file is one cast.
+A file is one cast. Both read the casts in time order and write them in batches of about `WRITE_BATCH_BYTES` to bound memory.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import datetime
 from pathlib import Path
 
@@ -23,7 +23,7 @@ import zarr
 from icechunk import Session
 from icechunk.xarray import to_icechunk
 
-from app.datastore import CHUNK_BYTES, TIME_CHUNK_BYTES, TIME_UNITS, SourceFile, Written, _datetime64, _years, array_names
+from app.datastore import CHUNK_BYTES, TIME_CHUNK_BYTES, TIME_UNITS, WRITE_BATCH_BYTES, SourceFile, Written, _datetime64, array_names
 from app.file_reading import CAST_ARRAYS, LATITUDE, LONGITUDE, PROFILE_DIM, PROFILE_TIME, ROW_SIZE, SAMPLE_DIM, Cast, read_cast, time_variable
 from app.inspection import utc_datetime
 from app.schemas.variables import VariableCommon
@@ -36,7 +36,7 @@ GROUP_ATTRS = {"featureType": "profile"}
 def write_casts(session: Session, files: Sequence[SourceFile], variables: Sequence[VariableCommon], start: datetime | None = None) -> Written:
   """
   Writes all casts (`start=None`) or the casts from `start` on: the store is cut before the first cast at or after `start`, and
-  the casts of the files from there on are appended, one calendar year at a time to bound memory.
+  the casts of the files from there on are appended, in batches of about `WRITE_BATCH_BYTES` to bound memory.
 
   Returns the number of casts written and the time extents of the store afterwards.
   """
@@ -52,28 +52,21 @@ def write_casts(session: Session, files: Sequence[SourceFile], variables: Sequen
   rows, warnings = 0, []
   is_data_written = not is_full
 
-  if relevant_files:
-    first = lower if lower is not None else min(_datetime64(file.time_start) for file in relevant_files)
-    last = max(_datetime64(file.time_start) for file in relevant_files)
+  for batch in _batches(relevant_files, variables, lower, None):
+    casts, samples, batch_warnings = combine_casts(batch, variables)
+    warnings += batch_warnings
+    batch.clear()  # the casts and samples are in memory now, so the batch's files can be released
 
-    for window_start, window_end in _years(first, last):
-      window_start = max(window_start, first)
-      paths = [file.path for file in relevant_files if window_start <= _datetime64(file.time_start) < window_end]
-      combined, window_warnings = combine_casts(paths, variables, window_start, window_end)
-      warnings += window_warnings
-      if combined is None:
-        continue
-
-      casts, samples = combined
-      if is_data_written:
-        to_icechunk(samples, session, append_dim=SAMPLE_DIM, mode="a")
-        to_icechunk(casts, session, append_dim=PROFILE_DIM, mode="a")
-      else:
-        time_name = time_variable(variables).key
-        to_icechunk(samples, session, mode="w", encoding=_sample_encoding(samples, time_name))
-        to_icechunk(casts, session, mode="a", encoding=_cast_encoding(casts))
-        is_data_written = True
-      rows += casts.sizes[PROFILE_DIM]
+    if is_data_written:
+      to_icechunk(samples, session, append_dim=SAMPLE_DIM, mode="a")
+      to_icechunk(casts, session, append_dim=PROFILE_DIM, mode="a")
+    else:
+      time_name = time_variable(variables).key
+      to_icechunk(samples, session, mode="w", encoding=_sample_encoding(samples, time_name))
+      to_icechunk(casts, session, mode="a", encoding=_cast_encoding(casts))
+      is_data_written = True
+    rows += casts.sizes[PROFILE_DIM]
+    del casts, samples
 
   return _extents(session, rows, warnings)
 
@@ -93,50 +86,78 @@ def rewrite_casts(
   lower, upper = _datetime64(start), _datetime64(end)
   times, sizes = store[PROFILE_TIME].values, store[ROW_SIZE].values
   first, last = int(np.searchsorted(times, lower, side="left")), int(np.searchsorted(times, upper, side="right"))
-  paths = [file.path for file in files if lower <= _datetime64(file.time_start) <= upper]
-  combined, warnings = combine_casts(paths, variables, lower, upper + np.timedelta64(1, "ns"))
+  relevant_files = [file for file in files if lower <= _datetime64(file.time_start) <= upper]
 
-  if combined is None:
-    return None if last > first else _extents(session, 0, warnings)
+  # a batch at a time, from the store's first cast in the range on. A batch that differs from the store stops the rewrite.
+  # What was written before it is replaced when the caller writes everything from `start` on instead
+  cast, warnings = first, []
+  for batch in _batches(relevant_files, variables, lower, upper + np.timedelta64(1, "ns")):
+    casts, samples, batch_warnings = combine_casts(batch, variables)
+    warnings += batch_warnings
+    batch.clear()
+    count = casts.sizes[PROFILE_DIM]
+    if (
+      not np.array_equal(casts[PROFILE_TIME].values, times[cast : cast + count])
+      or not np.array_equal(casts[ROW_SIZE].values, sizes[cast : cast + count])
+      or not set(samples.data_vars) <= set(store.data_vars)
+    ):
+      return None
 
-  casts, samples = combined
-  if (
-    not np.array_equal(casts[PROFILE_TIME].values, times[first:last])
-    or not np.array_equal(casts[ROW_SIZE].values, sizes[first:last])
-    or not set(samples.data_vars) <= set(store.data_vars)
-  ):
-    return None
+    offset = int(sizes[:cast].sum())
+    to_icechunk(samples, session, region={SAMPLE_DIM: slice(offset, offset + samples.sizes[SAMPLE_DIM])}, mode="r+")
+    to_icechunk(casts[[LATITUDE, LONGITUDE]], session, region={PROFILE_DIM: slice(cast, cast + count)}, mode="r+")  # a cast may have moved
+    cast += count
+    del casts, samples
 
-  offset = int(sizes[:first].sum())
-  to_icechunk(samples, session, region={SAMPLE_DIM: slice(offset, offset + samples.sizes[SAMPLE_DIM])}, mode="r+")
-  to_icechunk(casts[[LATITUDE, LONGITUDE]], session, region={PROFILE_DIM: slice(first, last)}, mode="r+")  # a cast may have moved
-  return _extents(session, casts.sizes[PROFILE_DIM], warnings)
+  if cast != last:
+    return None  # the store has casts in the range that the files don't
+  return _extents(session, last - first, warnings)
 
 
-def combine_casts(
-  paths: Sequence[Path], variables: Sequence[VariableCommon], start: np.datetime64, end: np.datetime64
-) -> tuple[tuple[xr.Dataset, xr.Dataset] | None, list[str]]:
+def _batches(
+  files: Sequence[SourceFile], variables: Sequence[VariableCommon], start: np.datetime64 | None, end: np.datetime64 | None
+) -> Iterator[list[tuple[Path, Cast]]]:
   """
-  The casts of the files in `paths` whose time is from `start` to `end` (excluded), sorted by time: their values on `profile` and
-  their samples on `obs`. Of casts with the same time, the one of the file that sorts last by path is kept.
-  `None` if no file has a cast in the range.
+  The casts of the files whose time is from `start` to `end` in batches of about `WRITE_BATCH_BYTES` as float64.
+  Files with the same time are in the same batch, so `combine_casts` can keep the last one by path.
+  The file index's `time_start` of a file is its cast's time.
+  """
+  ordered = sorted(files, key=lambda file: (file.time_start, str(file.path)))
+  batch: list[tuple[Path, Cast]] = []
+  size = 0
+  for index, file in enumerate(ordered):
+    cast = read_cast(file.path, variables)
+    if (start is None or cast.time >= start) and (end is None or cast.time < end):
+      batch.append((file.path, cast))
+      size += 8 * cast.samples.sizes[SAMPLE_DIM] * len(cast.samples.data_vars)
+
+    is_last_of_its_time = index + 1 == len(ordered) or ordered[index + 1].time_start != file.time_start
+    if batch and size >= WRITE_BATCH_BYTES and is_last_of_its_time:
+      yield batch
+      batch, size = [], 0
+
+  if batch:
+    yield batch
+
+
+def combine_casts(batch: Sequence[tuple[Path, Cast]], variables: Sequence[VariableCommon]) -> tuple[xr.Dataset, xr.Dataset, list[str]]:
+  """
+  The casts of a batch, sorted by time: their values on `profile`, their samples on `obs` (every variable but the time as float64),
+  and warnings. Of casts with the same time, the one of the file that sorts last by path is kept.
   """
   by_time: dict[np.datetime64, Cast] = {}
   duplicates = 0
-  for path in sorted(paths):
-    cast = read_cast(path, variables)
-    if start <= cast.time < end:
-      duplicates += cast.time in by_time
-      by_time[cast.time] = cast  # a later path replaces an earlier one
-
-  if not by_time:
-    return None, []
-
-  warnings = []
-  if duplicates:
-    warnings.append(f"from {str(start)[:10]}: {duplicates} casts have the same time as another file's, kept the file that sorts last by path")
+  for _, cast in sorted(batch, key=lambda item: item[0]):
+    duplicates += cast.time in by_time
+    by_time[cast.time] = cast  # a later path replaces an earlier one
 
   ordered = [by_time[time] for time in sorted(by_time)]
+  warnings = []
+  if duplicates:
+    warnings.append(
+      f"from {str(ordered[0].time)[:10]}: {duplicates} casts have the same time as another file's, kept the file that sorts last by path"
+    )
+
   casts = xr.Dataset(
     {
       PROFILE_TIME: (PROFILE_DIM, np.array([cast.time for cast in ordered], dtype="datetime64[ns]")),
@@ -145,14 +166,22 @@ def combine_casts(
       ROW_SIZE: (PROFILE_DIM, np.array([cast.samples.sizes[SAMPLE_DIM] for cast in ordered], dtype="int64"), {"sample_dimension": SAMPLE_DIM}),
     }
   )
-  samples = xr.concat([cast.samples for cast in ordered], dim=SAMPLE_DIM, data_vars="all") if len(ordered) > 1 else ordered[0].samples
+
+  # each variable's samples joined straight into float64, so they aren't copied twice. The time stays datetime64
   time_name = time_variable(variables).key
-  for name in samples.data_vars:
-    if name != time_name:
-      samples[name] = samples[name].astype("float64")
+  samples = xr.Dataset(
+    {
+      name: (
+        SAMPLE_DIM,
+        np.concatenate([cast.samples[name].values for cast in ordered], dtype=None if name == time_name else "float64"),
+        var.attrs,
+      )
+      for name, var in ordered[0].samples.data_vars.items()
+    }
+  )
   # the group's attributes, for CF readers. Each write sets the group's attributes to its dataset's, so both have them
   casts.attrs = samples.attrs = GROUP_ATTRS
-  return (casts, samples), warnings
+  return casts, samples, warnings
 
 
 def cast_times(session: Session) -> tuple[np.ndarray, np.ndarray]:

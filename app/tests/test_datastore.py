@@ -38,6 +38,12 @@ def filesystem(tmp_path, monkeypatch) -> Path:
 
 
 @pytest.fixture
+def batch_steps(monkeypatch):
+  """Sets how many time steps of the 1-D temperature (8 bytes each) are combined and written at once."""
+  return lambda steps: monkeypatch.setattr(datastore, "WRITE_BATCH_BYTES", steps * 8)
+
+
+@pytest.fixture
 def small_chunks(monkeypatch):
   """Chunks of 4 time steps for 1-D variables (and the time coordinate), so tests can see which chunks a write touched."""
   monkeypatch.setattr(datastore, "CHUNK_BYTES", 4 * 8)
@@ -103,7 +109,6 @@ def test_store_encoding(filesystem):
 
 
 def test_writes_files_across_years(filesystem):
-  # the files are read one calendar year at a time
   a = netcdf(filesystem / "a.nc", [NEW_YEAR_2024 - 2 * DAY, NEW_YEAR_2024 - DAY, NEW_YEAR_2024 + DAY], [1.0, 2.0, 3.0])
   b = netcdf(filesystem / "b.nc", [NEW_YEAR_2024 + 400 * DAY], [4.0])
 
@@ -123,8 +128,9 @@ def test_duplicate_time_steps_keep_the_last_file(filesystem):
   assert load(repo)["temperature"].values.tolist() == [1.0, 20.0, 30.0]
 
 
-def test_a_file_across_years_is_read_one_year_at_a_time(filesystem, monkeypatch):
-  path = netcdf(filesystem / "a.nc", [NEW_YEAR_2024 - DAY, NEW_YEAR_2024, NEW_YEAR_2024 + 400 * DAY], [1.0, 2.0, 3.0])
+def test_a_file_is_read_one_batch_at_a_time(filesystem, monkeypatch, batch_steps):
+  batch_steps(1)
+  path = hourly(filesystem / "a.nc", 0, [1.0, 2.0, 3.0])
   read = []
   original = datastore.read_file
 
@@ -137,8 +143,34 @@ def test_a_file_across_years_is_read_one_year_at_a_time(filesystem, monkeypatch)
 
   repo, _, written = commit(1, [source(path)])
   assert written.rows == 3
-  assert read == [[1.0], [2.0], [3.0]]  # each year reads only its time steps from the file
+  assert read == [[1.0], [2.0], [3.0]]  # each batch reads only its time steps from the file
   assert load(repo)["temperature"].values.tolist() == [1.0, 2.0, 3.0]
+
+
+def test_batches_write_the_same_as_one_write(filesystem, batch_steps):
+  files = [
+    source(hourly(filesystem / "a.nc", 0, [0.0, 1.0, 2.0, 3.0])),
+    source(hourly(filesystem / "b.nc", 2, [20.0, 30.0, 40.0])),  # overlaps a.nc
+    source(hourly(filesystem / "c.nc", 9, [90.0])),
+  ]
+  whole, _, _ = commit(1, files)
+  batch_steps(2)
+  batched, _, written = commit(2, files)
+
+  assert written.rows == 6
+  assert sum(int(warning.split(": ")[1].split()[0]) for warning in written.warnings) == 2  # the duplicates, counted per batch
+  assert load(batched).identical(load(whole))
+  assert load(batched)["temperature"].values.tolist() == [0.0, 1.0, 20.0, 30.0, 40.0, 90.0]
+
+
+def test_a_time_step_in_several_files_is_in_one_batch(filesystem, batch_steps):
+  batch_steps(1)
+  a = hourly(filesystem / "a.nc", 0, [1.0, 2.0])
+  b = hourly(filesystem / "b.nc", 1, [20.0])
+  repo, _, written = commit(1, [source(a), source(b)])
+  assert written.rows == 2
+  assert written.warnings == ["from 2024-01-01: 1 time steps are in more than one file, kept the values of the file that sorts last by path"]
+  assert load(repo)["temperature"].values.tolist() == [1.0, 20.0]
 
 
 def test_time_steps_in_a_file_out_of_order_or_twice(filesystem):
@@ -257,6 +289,31 @@ def test_region_rewrite_refuses_other_time_steps(filesystem):
   session = repo.writable_session(BRANCH)
   assert rewrite_region(session, [shorter], VARIABLES, TS, None, a.time_start, a.time_end) is None
   assert not session.has_uncommitted_changes
+
+
+def test_region_rewrite_in_batches(filesystem, small_chunks, batch_steps):
+  a = source(hourly(filesystem / "a.nc", 0, [float(i) for i in range(10)]))
+  repo, _, _ = commit(1, [a])
+
+  batch_steps(3)
+  corrected = source(hourly(a.path, 0, [float(10 * i) for i in range(10)]))
+  session = repo.writable_session(BRANCH)
+  written = rewrite_region(session, [corrected], VARIABLES, TS, None, utc(2024, 1, 1, 2), utc(2024, 1, 1, 8))
+  session.commit("region")
+
+  assert written is not None and written.rows == 7
+  assert load(repo)["temperature"].values.tolist() == [0, 1, 20, 30, 40, 50, 60, 70, 80, 9]
+
+
+def test_region_rewrite_in_batches_refuses_before_writing(filesystem, batch_steps):
+  a = source(hourly(filesystem / "a.nc", 0, [1.0, 2.0, 3.0, 4.0]))
+  repo, _, _ = commit(1, [a])
+
+  batch_steps(1)
+  gap = source(netcdf(a.path, [NEW_YEAR_2024 + hour * HOUR for hour in [0, 1, 3]], [1.0, 2.0, 4.0]))  # 2 h is gone
+  session = repo.writable_session(BRANCH)
+  assert rewrite_region(session, [gap], VARIABLES, TS, None, a.time_start, a.time_end) is None
+  assert not session.has_uncommitted_changes  # the first batch, 0 h, matched but wasn't written
 
 
 def test_region_rewrite_needs_data_in_the_store(filesystem):
