@@ -60,8 +60,8 @@ class JobType(StrEnum):
   sync = "sync"
   rebuild = "rebuild"
   export = "export"
-  cleanup = "cleanup"
-  export_cleanup = "export_cleanup"
+  cleanup = "cleanup"  # deletes what's no longer needed: old jobs, expired exports
+  dataset_cleanup = "dataset_cleanup"  # deletes the files of a deleted dataset
   test = "test"
 
 

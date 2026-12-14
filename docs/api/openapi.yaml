@@ -453,7 +453,7 @@ paths:
       operationId: deleteDataset
       summary: Delete a dataset
       description: |
-        Deletes the dataset and everything that belongs to it: variables, issues, source, file index, jobs and collection memberships. Derived data (raw files, Zarr stores, exports, cache) is removed in the background, by a `cleanup` job.
+        Deletes the dataset and everything that belongs to it: variables, issues, source, file index, jobs and collection memberships. Derived data (raw files, Zarr stores, exports, cache) is removed in the background, by a `dataset_cleanup` job.
 
         A dataset can't be deleted while a fetch, sync or rebuild of it is queued or running (409): cancel the job first.
 
@@ -2394,7 +2394,7 @@ paths:
       description: |
         Cancels every queued job, so no worker picks them up. Running jobs are left alone: cancel them one by one with `POST /jobs/{job_id}/cancel`.
 
-        `cleanup` jobs stay queued: they delete the files of deleted datasets, which would otherwise stay on disk.
+        `dataset_cleanup` jobs stay queued: they delete the files of deleted datasets, which would otherwise stay on disk.
 
         **Access:** owner.
       responses:
@@ -3210,13 +3210,21 @@ paths:
                 detail: Export 9f2c4e7a1b3d5f60 is still running (40 %)
                 code: export_not_ready
 
-  /exports/cleanup:
+  # ---------------------------------------------------------------------------
+  # Maintenance
+  # ---------------------------------------------------------------------------
+  /admin/cleanup:
     post:
       tags: [Maintenance]
-      operationId: cleanUpExports
-      summary: Delete expired exports
+      operationId: cleanUp
+      summary: Delete old jobs and expired exports
       description: |
-        Queues an `export_cleanup` job, which deletes the zip files of exports that are past their `expires_at` from the bucket and marks the exports `expired`. It also deletes zip files older than 2 hours that no ready export points to, e.g. left by a failed job.
+        Queues a `cleanup` job, which deletes what's no longer needed. For a scheduler to call regularly.
+
+        - Jobs that ended more than `JOB_RETENTION_DAYS` days ago (7 by default), and the regenerate runs older than that whose jobs are all deleted.
+        - The zip files of exports that are past their `expires_at`, from the bucket. The exports are marked `expired`. Also zip files older than 2 hours that no ready export points to, e.g. left by a failed job.
+
+        If one of them fails, the others still run, and the job fails with the errors.
 
         **Access:** owner.
       responses:
@@ -3229,7 +3237,7 @@ paths:
               example:
                 id: 6230
                 dataset_id: null
-                type: export_cleanup
+                type: cleanup
                 status: queued
                 progress: null
                 error: null
@@ -3239,9 +3247,6 @@ paths:
                 started_at: null
                 finished_at: null
 
-  # ---------------------------------------------------------------------------
-  # Maintenance
-  # ---------------------------------------------------------------------------
   /admin/regenerate:
     post:
       tags: [Maintenance]
@@ -3588,9 +3593,9 @@ components:
         - `sync`: a fetch, then process the new and changed files.
         - `rebuild`: rebuild a dataset's Zarr stores from its archived files.
         - `export`: zip a dataset's original files for a period and upload them to S3.
-        - `cleanup`: delete the files of a deleted dataset. Queued by `DELETE /datasets/{dataset_id}`. Its `dataset_id` is `null`, as the dataset is gone; the deleted dataset's ID is in `params`.
-        - `export_cleanup`: delete expired exports from S3. Its `dataset_id` is `null`.
-      enum: [fetch, sync, rebuild, export, cleanup, export_cleanup]
+        - `cleanup`: delete jobs that ended more than `JOB_RETENTION_DAYS` ago and expired exports. Queued by `POST /admin/cleanup`. Its `dataset_id` is `null`.
+        - `dataset_cleanup`: delete the files of a deleted dataset. Queued by `DELETE /datasets/{dataset_id}`. Its `dataset_id` is `null`, as the dataset is gone; the deleted dataset's ID is in `params`.
+      enum: [fetch, sync, rebuild, export, cleanup, dataset_cleanup]
 
     JobStatus:
       type: string

@@ -80,8 +80,8 @@ async def list_jobs(session: SessionDep, status: StatusFilter = None, type: Type
   - `sync`: a fetch, then process the new and changed files.
   - `rebuild`: rebuild a dataset's Zarr stores from its archived files.
   - `export`: zip a dataset's original files for a period and upload them to S3. Queued by `POST /exports`.
-  - `cleanup`: delete the files of a deleted dataset. Queued by `DELETE /datasets/{dataset_id}`. Its `dataset_id` is `null`, as the dataset is gone; the deleted dataset's ID is in `params`.
-  - `export_cleanup`: delete expired exports from S3. Queued by `POST /exports/cleanup`. Its `dataset_id` is `null`.
+  - `cleanup`: delete jobs that ended more than 7 days ago and expired exports. Queued by `POST /admin/cleanup`. Its `dataset_id` is `null`.
+  - `dataset_cleanup`: delete the files of a deleted dataset. Queued by `DELETE /datasets/{dataset_id}`. Its `dataset_id` is `null`, as the dataset is gone; the deleted dataset's ID is in `params`.
 
   **Access:** owner.
   """
@@ -128,14 +128,14 @@ async def list_dataset_jobs(dataset_id: int, session: SessionDep, status: Status
 async def clear_queue(session: SessionDep):
   """
   Cancels every queued job, so no worker picks them up. Running jobs are left alone: cancel them one by one with `POST /jobs/{job_id}/cancel`.
-  `cleanup` jobs stay queued: they delete the files of deleted datasets, which would otherwise stay on disk.
+  `dataset_cleanup` jobs stay queued: they delete the files of deleted datasets, which would otherwise stay on disk.
 
   **Access:** owner.
   """
   # `skip_locked` leaves out the jobs a worker is claiming right now
   queued_query = (
     select(Job)
-    .where(Job.status == JobStatus.queued, Job.type != JobType.cleanup)
+    .where(Job.status == JobStatus.queued, Job.type != JobType.dataset_cleanup)
     .order_by(col(Job.created_at), col(Job.id))
     .with_for_update(skip_locked=True)
   )

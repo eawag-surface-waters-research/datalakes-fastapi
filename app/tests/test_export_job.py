@@ -244,9 +244,9 @@ async def test_a_cancelled_export_deletes_its_zip(worker_engine, worker_client, 
 
 
 async def run_cleanup(worker_client, make_worker) -> dict:
-  response = await worker_client.post("/exports/cleanup")
+  response = await worker_client.post("/admin/cleanup")
   assert response.status_code == 202
-  assert (response.json()["type"], response.json()["dataset_id"]) == ("export_cleanup", None)
+  assert (response.json()["type"], response.json()["dataset_id"]) == ("cleanup", None)
   await make_worker().run_once()
   return (await worker_client.get(f"/jobs/{response.json()['id']}")).json()
 
@@ -275,7 +275,7 @@ async def test_cleanup_deletes_expired_exports_and_old_orphans(worker_engine, wo
   job = await run_cleanup(worker_client, make_worker)
 
   assert job["status"] == "succeeded", job["error"]
-  assert job["result"] == {"expired": 1, "orphans_deleted": 1}
+  assert job["result"] == {"jobs_deleted": 0, "runs_deleted": 0, "exports_expired": 1, "export_orphans_deleted": 1}
   assert sorted(await objects(bucket)) == sorted([f"{kept['id']}.zip", "young-orphan.zip"])
 
   assert (await worker_client.get(f"/exports/{expired['id']}")).json()["status"] == "expired"
@@ -308,12 +308,12 @@ async def test_an_expired_export_can_be_created_again(worker_engine, worker_clie
 async def test_cleanup_with_nothing_to_do(worker_client, make_worker, bucket):
   job = await run_cleanup(worker_client, make_worker)
   assert job["status"] == "succeeded", job["error"]
-  assert job["result"] == {"expired": 0, "orphans_deleted": 0}
+  assert job["result"] == {"jobs_deleted": 0, "runs_deleted": 0, "exports_expired": 0, "export_orphans_deleted": 0}
 
 
 async def test_each_cleanup_request_queues_a_job(worker_client):
-  first = (await worker_client.post("/exports/cleanup")).json()
-  second = (await worker_client.post("/exports/cleanup")).json()
+  first = (await worker_client.post("/admin/cleanup")).json()
+  second = (await worker_client.post("/admin/cleanup")).json()
   assert first["id"] != second["id"]
   assert first["status"] == second["status"] == "queued"
 
@@ -327,6 +327,6 @@ async def test_cleanup_without_a_configured_bucket_fails(worker_client, make_wor
 
 
 async def test_cleanup_is_not_in_the_public_spec(worker_client):
-  assert "/exports/cleanup" not in (await worker_client.get("/openapi.json")).json()["paths"]
+  assert "/admin/cleanup" not in (await worker_client.get("/openapi.json")).json()["paths"]
   admin = (await worker_client.get("/admin/openapi.json")).json()["paths"]
-  assert admin["/exports/cleanup"]["post"]["tags"] == ["Maintenance"]
+  assert admin["/admin/cleanup"]["post"]["tags"] == ["Maintenance"]

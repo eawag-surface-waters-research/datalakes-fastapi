@@ -292,7 +292,7 @@ async def update_dataset(
 async def delete_dataset(dataset_id: int, session: SessionDep):
   """
   Deletes the dataset and everything that belongs to it: variables, issues, source, file index, jobs and collection memberships.
-  Its local files are deleted in the background by a `cleanup` job
+  Its local files are deleted in the background by a `dataset_cleanup` job
 
   A dataset can't be deleted while a fetch, sync or rebuild of it is queued or running (409): cancel the job first.
 
@@ -306,4 +306,4 @@ async def delete_dataset(dataset_id: int, session: SessionDep):
   await ensure_no_active_job(session, dataset_id)
 
   await session.delete(dataset)
-  await enqueue(session, JobType.cleanup, params={"dataset_id": dataset_id})  # queue job in the same transaction as the delete
+  await enqueue(session, JobType.dataset_cleanup, params={"dataset_id": dataset_id})  # queue job in the same transaction as the delete

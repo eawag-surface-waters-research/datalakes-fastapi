@@ -139,8 +139,8 @@ async def test_clear_empty_queue(client):
   assert response.json() == []
 
 
-async def test_clear_queue_keeps_cleanup_jobs(client, session):
-  cleanup = await add_job(session, type=JobType.cleanup, status=JobStatus.queued, params={"dataset_id": 512})
+async def test_clear_queue_keeps_dataset_cleanup_jobs(client, session):
+  cleanup = await add_job(session, type=JobType.dataset_cleanup, status=JobStatus.queued, params={"dataset_id": 512})
   other = await add_job(session, status=JobStatus.queued)
   response = await client.post("/jobs/clear-queue")
   assert [job["id"] for job in response.json()] == [other.id]

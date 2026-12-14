@@ -12,12 +12,14 @@ from app.enums import DatasetKind, JobStatus, JobType, RegenerateRunStatus
 from app.errors import ApiError, ErrorResponse, not_found
 from app.models import Dataset, Job, RegenerateRun, SyncToken, Variable
 from app.routes.sync import VERBS, active_jobs_query, get_data_dataset, job_in_progress_error, link_dataset_error, no_variables_error
+from app.schemas import JobRead
 from app.schemas.jobs import RegenerateFailure, RegenerateRequest, RegenerateRunRead, SkippedDataset
 from app.schemas.maintenance import SyncTokenCreated
-from app.worker.queue import JOB_LOCK_CLASS, append_log
+from app.worker.queue import JOB_LOCK_CLASS, append_log, enqueue
 
 router = APIRouter(prefix="/admin/regenerate", tags=["Maintenance"])
 datasets_router = APIRouter(prefix="/datasets", tags=["Maintenance"])
+admin_router = APIRouter(prefix="/admin", tags=["Maintenance"])
 
 REGENERATE_LOCK = JOB_LOCK_CLASS + 1  # key of the pg advisory lock that lets only one request at a time start a run. Can be any integer.
 
@@ -250,6 +252,43 @@ async def stop_regenerate_run(run_id: int, session: SessionDep):
   await session.refresh(run)
 
   return await read_run(session, run)
+
+
+CLEANUP_JOB_EXAMPLE = {
+  "id": 6230,
+  "dataset_id": None,
+  "type": "cleanup",
+  "status": "queued",
+  "progress": None,
+  "error": None,
+  "log": "",
+  "result": None,
+  "created_at": "2024-11-02T12:00:00Z",
+  "started_at": None,
+  "finished_at": None,
+}
+
+
+@admin_router.post(
+  "/cleanup",
+  response_model=JobRead,
+  status_code=202,
+  summary="Delete old jobs and expired exports",
+  responses={202: {"description": "The cleanup job.", "content": {"application/json": {"example": CLEANUP_JOB_EXAMPLE}}}},
+)
+async def clean_up(session: SessionDep):
+  """
+  Queues a `cleanup` job, which deletes what's no longer needed.
+
+  - Jobs that ended more than 7 days ago, and the regenerate runs older than that whose jobs are all deleted.
+  - The zip files of exports that are past their `expires_at` from the bucket. The exports are marked `expired`. Also zip files
+    older than 2 hours that no ready export points to, e.g. left by a failed job.
+
+  If one of them fails, the others still run, and the job fails with the errors.
+
+  **Access:** owner.
+  """
+  return await enqueue(session, JobType.cleanup)
 
 
 SYNC_TOKEN_PREFIX = "dl_sync_"
