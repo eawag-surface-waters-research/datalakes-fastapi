@@ -1,3 +1,4 @@
+from app.schemas.auth import CurrentUser, TokenResponse
 from app.schemas.collections import CollectionBase, CollectionCreate, CollectionDetail, CollectionRead, CollectionUpdate
 from app.schemas.coverage import CoverageBase
 from app.schemas.datasets import DatasetBase, DatasetCreate, DatasetRead, DatasetSummary, DatasetUpdate
@@ -38,6 +39,7 @@ __all__ = [
   "CollectionRead",
   "CollectionUpdate",
   "CoverageBase",
+  "CurrentUser",
   "DatasetBase",
   "DatasetCreate",
   "DatasetRead",
@@ -79,6 +81,7 @@ __all__ = [
   "SourceTypeOption",
   "SyncTokenBase",
   "SyncTokenCreated",
+  "TokenResponse",
   "VariableBase",
   "VariableCreate",
   "VariableRead",

@@ -15,6 +15,7 @@ from app.errors import add_exception_handlers
 from app.observability import setup_observability
 from app.openapi import ADMIN_DOCS_URL, setup_openapi
 from app.routes import (
+  auth,
   availability,
   collections,
   data,
@@ -125,6 +126,7 @@ app.include_router(exports.router)
 app.include_router(maintenance.router)
 app.include_router(maintenance.datasets_router)
 app.include_router(maintenance.admin_router)
+app.include_router(auth.router)
 
 setup_openapi(app)  # after the routers, so both specs see every route
 

@@ -10,14 +10,17 @@ from collections.abc import Sequence
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
 
+from app.auth import GITHUB_SCOPES, github_client_id
+
 PUBLIC_TAG = "Public"
 ADMIN_OPENAPI_URL = "/admin/openapi.json"
 ADMIN_DOCS_URL = "/admin/docs"
+ADMIN_OAUTH2_REDIRECT_URL = ADMIN_DOCS_URL + "/oauth2-redirect"  # where GitHub sends Swagger's sign-in back to
 ADMIN_REDOC_URL = "/admin/redoc"
 
 
@@ -73,7 +76,16 @@ def setup_openapi(app: FastAPI) -> None:
   @app.get(ADMIN_DOCS_URL, include_in_schema=False)
   def admin_docs(request: Request) -> HTMLResponse:
     root_path = request.scope.get("root_path", "").rstrip("/")
-    return get_swagger_ui_html(openapi_url=root_path + ADMIN_OPENAPI_URL, title=f"{app.title} (admin) - Swagger UI")
+    return get_swagger_ui_html(
+      openapi_url=root_path + ADMIN_OPENAPI_URL,
+      title=f"{app.title} (admin) - Swagger UI",
+      oauth2_redirect_url=root_path + ADMIN_OAUTH2_REDIRECT_URL,
+      init_oauth={"clientId": github_client_id(), "scopes": " ".join(GITHUB_SCOPES)},
+    )
+
+  @app.get(ADMIN_OAUTH2_REDIRECT_URL, include_in_schema=False)
+  def admin_oauth2_redirect() -> HTMLResponse:
+    return get_swagger_ui_oauth2_redirect_html()
 
   @app.get(ADMIN_REDOC_URL, include_in_schema=False)
   def admin_redoc(request: Request) -> HTMLResponse:

@@ -16,7 +16,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 import app.models
 from app.api import app
 from app.database import DATABASE_URL, engine, get_session
-from app.tests import TEST_PARAMETER_ID
+from app.tests import TEST_AUTH_SECRET, TEST_PARAMETER_ID, auth_headers
 from app.worker import Worker
 
 """
@@ -47,12 +47,26 @@ async def session() -> AsyncGenerator[AsyncSession]:
     await transaction.rollback()
 
 
+@pytest.fixture(autouse=True)
+def auth_secret(monkeypatch) -> None:
+  monkeypatch.setenv("AUTH_SECRET", TEST_AUTH_SECRET)
+  monkeypatch.delenv("AUTH_TOKEN_TTL", raising=False)
+
+
 @pytest.fixture
-async def client(session: AsyncSession) -> AsyncGenerator[AsyncClient]:
+async def anon_client(session: AsyncSession) -> AsyncGenerator[AsyncClient]:
+  """A client that isn't signed in."""
   app.dependency_overrides[get_session] = lambda: session
   async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
     yield client
   app.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def client(anon_client: AsyncClient) -> AsyncClient:
+  """A client signed in as an owner, who may call every endpoint."""
+  anon_client.headers.update(auth_headers())
+  return anon_client
 
 
 @pytest.fixture

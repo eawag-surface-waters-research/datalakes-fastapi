@@ -1,6 +1,11 @@
 from enum import StrEnum
 
 
+class Role(StrEnum):
+  user = "user"
+  owner = "owner"
+
+
 class DatasetStatus(StrEnum):
   published = "published"
   draft = "draft"

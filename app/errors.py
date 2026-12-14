@@ -16,23 +16,24 @@ class ErrorResponse(BaseModel):
 
 
 class ApiError(Exception):
-  def __init__(self, status_code: int, code: str, detail: str):
+  def __init__(self, status_code: int, code: str, detail: str, headers: dict[str, str] | None = None):
     super().__init__(detail)
     self.status_code = status_code
     self.code = code
     self.detail = detail
+    self.headers = headers
 
 
 def not_found(resource: str, resource_id: int | str) -> ApiError:
   return ApiError(404, "not_found", f"{resource} {resource_id} not found")
 
 
-def error_response(status_code: int, code: str, detail: str) -> JSONResponse:
-  return JSONResponse(status_code=status_code, content={"detail": detail, "code": code})
+def error_response(status_code: int, code: str, detail: str, headers: dict[str, str] | None = None) -> JSONResponse:
+  return JSONResponse(status_code=status_code, content={"detail": detail, "code": code}, headers=headers)
 
 
 async def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
-  return error_response(exc.status_code, exc.code, exc.detail)
+  return error_response(exc.status_code, exc.code, exc.detail, exc.headers)
 
 
 async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
