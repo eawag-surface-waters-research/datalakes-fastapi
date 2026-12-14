@@ -123,6 +123,35 @@ def test_duplicate_time_steps_keep_the_last_file(filesystem):
   assert load(repo)["temperature"].values.tolist() == [1.0, 20.0, 30.0]
 
 
+def test_a_file_across_years_is_read_one_year_at_a_time(filesystem, monkeypatch):
+  path = netcdf(filesystem / "a.nc", [NEW_YEAR_2024 - DAY, NEW_YEAR_2024, NEW_YEAR_2024 + 400 * DAY], [1.0, 2.0, 3.0])
+  read = []
+  original = datastore.read_file
+
+  def read_file(*args):
+    ds = original(*args)
+    read.append(ds["temperature"].values.tolist())
+    return ds
+
+  monkeypatch.setattr(datastore, "read_file", read_file)
+
+  repo, _, written = commit(1, [source(path)])
+  assert written.rows == 3
+  assert read == [[1.0], [2.0], [3.0]]  # each year reads only its time steps from the file
+  assert load(repo)["temperature"].values.tolist() == [1.0, 2.0, 3.0]
+
+
+def test_time_steps_in_a_file_out_of_order_or_twice(filesystem):
+  # unsorted, and 1 h twice in the same file: the later one in the file is kept
+  path = netcdf(filesystem / "a.nc", [NEW_YEAR_2024 + hour * HOUR for hour in [2, 1, 0, 1]], [2.0, 1.0, 0.0, 10.0])
+  repo, _, written = commit(1, [source(path)])
+  assert written.rows == 3
+  assert len(written.warnings) == 1
+  ds = load(repo)
+  assert ds["temperature"].values.tolist() == [0.0, 10.0, 2.0]
+  assert list(ds["time"].values) == [np.datetime64("2024-01-01T00:00", "ns") + np.timedelta64(hour, "h") for hour in range(3)]
+
+
 def test_integer_variables_are_stored_as_float(filesystem):
   path = netcdf(filesystem / "a.nc", [NEW_YEAR_2024, NEW_YEAR_2024 + HOUR], [1.0, 2.0], count=("time", np.array([3, -9999], dtype="int32")))
   count = TEMPERATURE.model_copy(update={"key": "count", "source_name": "count", "unit": None, "decoding": {"missing_values": [-9999]}})

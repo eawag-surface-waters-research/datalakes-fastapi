@@ -46,12 +46,19 @@ class DataError(Exception):
   """A file's data can't be written, e.g. because a variable isn't on the time dimension."""
 
 
-def read_file(path: Path, variables: Sequence[VariableCommon], feature_type: FeatureType) -> xr.Dataset:
+def read_file(
+  path: Path,
+  variables: Sequence[VariableCommon],
+  feature_type: FeatureType,
+  start: np.datetime64 | None = None,
+  end: np.datetime64 | None = None,
+) -> xr.Dataset:
   """
   Reads a file and returns its data as an xarray Dataset.
   The file's data for the dataset, in memory: its variables renamed to their keys in the dataset, on a time dimension named after the dataset's
   time variable (and a second axis named after its axis variable, if it has one), with decoded times (time steps
   without a time left out) and missing values as NaN.
+  With `start` and `end`, only the rows hat span them are read from the file, so a file much longer than the time range isn't read whole.
   """
   if feature_type not in SUPPORTED_FEATURE_TYPES:
     raise DataError(f"{feature_type} datasets can't be written yet")
@@ -60,10 +67,10 @@ def read_file(path: Path, variables: Sequence[VariableCommon], feature_type: Fea
   axis_var = axis_variable(variables, feature_type)
 
   with xr.open_dataset(path, decode_times=False, decode_timedelta=False, mask_and_scale=True) as ds:
-    time = ds.variables[time_var.source_name]
-    if time.ndim != 1:
-      raise DataError(f"{path.name}: time variable '{time_var.source_name}' has dimensions ({_dims(time)}), a {feature_type} needs one")
+    time = _time(ds, path, time_var, feature_type)
     time_dim = time.dims[0]
+    times = _decode_times(time)
+    rows, keep = _time_window(times, start, end)
 
     axis_dim = None
     if axis_var is not None:
@@ -91,20 +98,62 @@ def read_file(path: Path, variables: Sequence[VariableCommon], feature_type: Fea
       if var.dims not in allowed:
         expected = " or ".join(f"({', '.join(map(str, dims))})" for dims in allowed[:2])
         raise DataError(f"{path.name}: variable '{variable.source_name}' has dimensions ({_dims(var)}), a {feature_type} needs {expected}")
+
+      var = var.isel({time_dim: rows})
+
       if var.dims == (axis_dim, time_dim):
         var = var.transpose(time_dim, axis_dim)  # the store always has time first, then the second axis
       dims = tuple(names[dim] for dim in var.dims)
 
       data[variable.key] = (dims, _apply_decoding(np.asarray(var.values), variable.decoding), _attrs(variable))
 
-    times = _decode_times(time)
-    coords = {time_var.key: ((time_var.key,), times, _attrs(time_var, unit=False))}
+    coords = {time_var.key: ((time_var.key,), times[rows], _attrs(time_var, unit=False))}
     if axis_var is not None:
       axis_values = _apply_decoding(np.asarray(ds.variables[axis_var.source_name].values), axis_var.decoding)
       coords[axis_var.key] = ((axis_var.key,), axis_values, _attrs(axis_var))
 
     out = xr.Dataset(data, coords=coords)
-    return out.isel({time_var.key: ~np.isnat(times)})  # leave out the time steps that have no time after decoding
+
+    # leave out the time steps outside the time range and those without a time
+    return out if keep.all() else out.isel({time_var.key: keep})
+
+
+def read_times(
+  path: Path, variables: Sequence[VariableCommon], feature_type: FeatureType, start: np.datetime64 | None = None, end: np.datetime64 | None = None
+) -> np.ndarray:
+  """The times of the time steps that `read_file` reads from the file with the same arguments, in the file's order. Reads only the time variable."""
+  if feature_type not in SUPPORTED_FEATURE_TYPES:
+    raise DataError(f"{feature_type} datasets can't be written yet")
+
+  time_var = time_variable(variables)
+  with xr.open_dataset(path, decode_times=False, decode_timedelta=False, mask_and_scale=True) as ds:
+    times = _decode_times(_time(ds, path, time_var, feature_type))
+  rows, keep = _time_window(times, start, end)
+  return times[rows][keep]
+
+
+def _time(ds: xr.Dataset, path: Path, time_var: VariableCommon, feature_type: FeatureType) -> xr.Variable:
+  """The file's time variable"""
+  time = ds.variables[time_var.source_name]
+  if time.ndim != 1:
+    raise DataError(f"{path.name}: time variable '{time_var.source_name}' has dimensions ({_dims(time)}), a {feature_type} needs one")
+  return time
+
+
+def _time_window(times: np.ndarray, start: np.datetime64 | None, end: np.datetime64 | None) -> tuple[slice, np.ndarray]:
+  """
+  Which rows of a file with these decoded `times` to read: a slice that spans the time steps from `start` to `end` (excluded) that have
+  a time, and which of the rows in that slice are those time steps.
+  """
+  keep = ~np.isnat(times)
+  if start is not None:
+    keep &= times >= start
+  if end is not None:
+    keep &= times < end
+
+  inside = np.flatnonzero(keep)
+  rows = slice(int(inside[0]), int(inside[-1]) + 1) if inside.size else slice(0, 0)
+  return rows, keep[rows]
 
 
 def time_variable[V: VariableCommon](variables: Sequence[V]) -> V:

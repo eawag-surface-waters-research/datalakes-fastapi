@@ -6,12 +6,23 @@ import pytest
 import xarray as xr
 
 from app.enums import FeatureType, VariableRole
-from app.file_reading import SAMPLE_DIM, DataError, axis_variable, cast_depth_variable, decode_values, depth_variable, read_cast, read_file
+from app.file_reading import (
+  SAMPLE_DIM,
+  DataError,
+  axis_variable,
+  cast_depth_variable,
+  decode_values,
+  depth_variable,
+  read_cast,
+  read_file,
+  read_times,
+)
 from app.schemas.variables import VariableBase, VariableCommon
 from app.tests import TEST_PARAMETER_ID
 
 UNIX_UNITS = "seconds since 1970-01-01 00:00:00"
 NEW_YEAR_2024 = 1_704_067_200  # 2024-01-01 00:00:00 UTC
+HOUR = 3600
 
 TIME = VariableCommon(key="time", source_name="time", role=VariableRole.time, dimensions=["time"])
 TEMPERATURE = VariableCommon(
@@ -77,6 +88,39 @@ def test_renames_the_time_dimension(tmp_path):
 def test_time_steps_without_a_time_are_left_out(tmp_path):
   path = netcdf(tmp_path / "a.nc", [NEW_YEAR_2024, np.nan, NEW_YEAR_2024 + 600], [1.0, 2.0, 3.0])
   assert read_file(path, VARIABLES, TS)["temperature"].values.tolist() == [1.0, 3.0]
+
+
+def at(hours: int) -> np.datetime64:
+  return np.datetime64("2024-01-01T00:00:00", "ns") + np.timedelta64(hours, "h")
+
+
+def test_a_time_range_reads_only_its_time_steps(tmp_path):
+  path = netcdf(tmp_path / "a.nc", [NEW_YEAR_2024 + i * HOUR for i in range(5)], [0.0, 1.0, 2.0, 3.0, 4.0])
+  ds = read_file(path, VARIABLES, TS, at(1), at(3))  # the end is excluded
+  assert ds["temperature"].values.tolist() == [1.0, 2.0]
+  assert list(ds["time"].values) == [at(1), at(2)]
+  assert np.array_equal(read_times(path, VARIABLES, TS, at(1), at(3)), ds["time"].values)
+
+
+def test_a_time_range_in_a_file_with_unsorted_times(tmp_path):
+  # the rows read span 1 h to 2 h, and the ones outside the range between them are left out. The file's order is kept
+  path = netcdf(tmp_path / "a.nc", [NEW_YEAR_2024 + hour * HOUR for hour in [0, 2, 9, np.nan, 1, 5]], [0.0, 2.0, 9.0, 99.0, 1.0, 5.0])
+  ds = read_file(path, VARIABLES, TS, at(1), at(3))
+  assert ds["temperature"].values.tolist() == [2.0, 1.0]
+  assert np.array_equal(read_times(path, VARIABLES, TS, at(1), at(3)), [at(2), at(1)])
+
+
+def test_a_time_range_without_time_steps_reads_none(tmp_path):
+  path = netcdf(tmp_path / "a.nc", [NEW_YEAR_2024, NEW_YEAR_2024 + HOUR], [1.0, 2.0])
+  assert read_file(path, VARIABLES, TS, at(5), at(6)).sizes["time"] == 0
+  assert len(read_times(path, VARIABLES, TS, at(5), at(6))) == 0
+
+
+def test_a_time_range_on_a_profile(tmp_path):
+  path = profile_netcdf(tmp_path / "a.nc", [NEW_YEAR_2024 + i * HOUR for i in range(3)], [1.0, 2.0], [[1, 2], [3, 4], [5, 6]], depth_first=True)
+  ds = read_file(path, PROFILE_VARIABLES, TSP, at(1), None)
+  assert ds["temperature"].dims == ("time", "depth")
+  assert ds["temperature"].values.tolist() == [[3.0, 4.0], [5.0, 6.0]]
 
 
 def test_other_calendars_are_converted(tmp_path):

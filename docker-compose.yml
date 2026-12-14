@@ -40,6 +40,7 @@ services:
       GITHUB_ORG: "${GITHUB_ORG}"
       GITHUB_TEAM_SLUG: "${GITHUB_TEAM_SLUG}"
       FORWARDED_ALLOW_IPS: "*" # uvicorn takes the client's address from nginx's X-Forwarded-For
+      MALLOC_ARENA_MAX: "2" # fewer glibc memory arenas, so freed memory goes back to the OS instead of staying with each thread
     container_name:
       datalakes-fastapi
     healthcheck:
@@ -76,6 +77,7 @@ services:
       EXPORT_S3_PREFIX: "${EXPORT_S3_PREFIX}"
       EXPORT_S3_ACCESS_KEY_ID: "${EXPORT_S3_ACCESS_KEY_ID}"
       EXPORT_S3_SECRET_ACCESS_KEY: "${EXPORT_S3_SECRET_ACCESS_KEY}"
+      MALLOC_ARENA_MAX: "2" # fewer glibc memory arenas, so freed memory goes back to the OS instead of staying with each thread
     container_name:
       datalakes-worker
     restart: unless-stopped

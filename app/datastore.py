@@ -25,7 +25,7 @@ from icechunk.xarray import to_icechunk
 from zarr.errors import GroupNotFoundError
 
 from app.enums import FeatureType
-from app.file_reading import DataError, axis_noun, axis_variable, depth_variable, read_file, time_variable
+from app.file_reading import DataError, axis_noun, axis_variable, depth_variable, read_file, read_times, time_variable
 from app.inspection import utc_datetime
 from app.schemas.variables import VariableCommon
 
@@ -159,45 +159,84 @@ def combine(
   axis: np.ndarray | None,
 ) -> tuple[xr.Dataset | None, list[str]]:
   """
-  The data of the files in `paths` from `start` to `end` (excluded).
+  The data of the files in `paths` from `start` to `end` (excluded), sorted by time, every variable as float64.
   A time step that's in several files (or several times in one) keeps the values of the file that sorts last by path.
   `None` if no file has data in the range.
+
+  To keep memory low, the files' times are read first to know where each of their time steps goes. Then the combined arrays are
+  allocated once, and each file's values are put in place as it's read.
   """
   time_name = time_variable(variables).key
   axis_var = axis_variable(variables, feature_type)
 
-  parts: list[xr.Dataset] = []
-  for path in sorted(paths):
-    ds = read_file(path, variables, feature_type)
-    times = ds[time_name].values
-    ds = ds.isel({time_name: (times >= start) & (times < end)})
-    if not ds.sizes[time_name]:
-      continue
-    if axis_var is not None:
-      ds = _on_axis(ds, path, axis_var.key, axis, axis_noun(feature_type))
-    parts.append(ds)
-
-  if not parts:
+  # 1. the time steps of each file in the range, without reading any values
+  file_times = [(path, read_times(path, variables, feature_type, start, end)) for path in sorted(paths)]
+  file_times = [(path, times) for path, times in file_times if len(times)]
+  if not file_times:
     return None, []
 
-  combined = xr.concat(parts, dim=time_name, data_vars="all", coords="minimal", compat="override", join="exact") if len(parts) > 1 else parts[0]
-
-  # a stable sort keeps the time steps of a later file after those of an earlier one
-  combined = combined.isel({time_name: np.argsort(combined[time_name].to_numpy(), kind="stable")})
-  duplicated = combined.indexes[time_name].duplicated(keep="last")
+  # 2. where each file's time steps go: sorted by time, and of a time step that's in more than one file, only the last one by path.
+  # A stable sort keeps the time steps of a later file after those of an earlier one, so the last of equal times is the one kept
+  all_times = np.concatenate([times for _, times in file_times])
+  order = np.argsort(all_times, kind="stable")
+  sorted_times = all_times[order]
+  duplicated = np.append(sorted_times[:-1] == sorted_times[1:], False)  # equal times are next to each other once sorted
+  times = sorted_times[~duplicated]
+  destination = np.full(len(all_times), -1)  # the row of each time step in the combined arrays. -1 if a later one replaces it
+  destination[order[~duplicated]] = np.arange(len(times))
 
   warnings: list[str] = []
   if duplicated.any():
-    combined = combined.isel({time_name: ~duplicated})
     day = str(start)[:10]
     warnings.append(f"from {day}: {int(duplicated.sum())} time steps are in more than one file, kept the values of the file that sorts last by path")
 
-  # fix the dtypes of the variables to float64
-  for name in combined.data_vars:
-    variable_name = str(name)
-    combined[variable_name] = combined[variable_name].astype("float64")
+  # 3. the combined arrays, filled file by file
+  data: dict[str, tuple[tuple, np.ndarray, dict]] = {}  # variable key -> (dims, values, attrs)
+  coords: dict[str, tuple[tuple, np.ndarray, dict]] = {}
+  offset = 0
+  for path, expected_times in file_times:
+    ds = read_file(path, variables, feature_type, start, end)
+    if not np.array_equal(ds[time_name].values, expected_times):
+      raise DataError(f"{path.name}: the file changed while it was read")
+    if axis_var is not None:
+      ds = _on_axis(ds, path, axis_var.key, axis, axis_noun(feature_type))
 
-  return combined, warnings
+    rows = destination[offset : offset + len(expected_times)]
+    offset += len(expected_times)
+    kept = rows >= 0
+    target = _as_slice(rows) if kept.all() else rows[kept]  # a slice when the file's time steps go to consecutive rows, which is the usual case
+
+    if not coords:
+      coords[time_name] = ((time_name,), times, ds[time_name].attrs)
+      if axis_var is not None:
+        coords[axis_var.key] = ((axis_var.key,), ds[axis_var.key].values, ds[axis_var.key].attrs)
+
+    _insert_data_into_arrays(data, ds, len(times), target, None if kept.all() else kept)
+    del ds  # free the file's values before the next one is read
+
+  return xr.Dataset(data, coords=coords), warnings
+
+
+def _insert_data_into_arrays(
+  data: dict[str, tuple[tuple, np.ndarray, dict]], ds: xr.Dataset, length: int, target: slice | np.ndarray, kept: np.ndarray | None
+) -> None:
+  """
+  Puts a file's values into the combined arrays at the rows `target`. With `kept`, only the file's time steps it marks.
+  A combined array is allocated (`length` rows, float64, NaN) when the first file with its variable is put.
+  """
+  for name, var in ds.data_vars.items():
+    key = str(name)
+    if key not in data:
+      data[key] = (var.dims, np.full((length, *var.shape[1:]), np.nan), var.attrs)
+    values = var.values
+    data[key][1][target] = values if kept is None else values[kept]
+
+
+def _as_slice(rows: np.ndarray) -> slice | np.ndarray:
+  """The rows as a slice if they're consecutive, so assigning to them doesn't index each row."""
+  if len(rows) and (np.diff(rows) == 1).all():
+    return slice(int(rows[0]), int(rows[-1]) + 1)
+  return rows
 
 
 def _on_axis(ds: xr.Dataset, path: Path, axis_name: str, axis: np.ndarray | None, noun: str) -> xr.Dataset:
