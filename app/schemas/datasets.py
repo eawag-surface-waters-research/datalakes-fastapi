@@ -100,8 +100,11 @@ class DatasetStatusUpdate(SQLModel):
 
 
 class DatasetCreatorUpdate(SQLModel):
-  created_by: int | None = Field(
-    description="The GitHub user ID of the new creator, or `null` to leave the dataset to owners only.", schema_extra={"examples": [4182730]}
+  created_by: str | None = Field(
+    min_length=1,
+    description="The user ID of the new creator at the sign-in provider (for GitHub, the numeric user ID), or `null` to leave the dataset "
+    "to owners only.",
+    schema_extra={"examples": ["4182730"]},
   )
 
 
@@ -121,7 +124,7 @@ class DatasetRead(DatasetBase):
   )
   created_at: datetime
   updated_at: datetime
-  created_by: int | None
+  created_by: str | None
   # The referenced objects. They're only in the response with `?expand=true`, and `null` when the reference is empty.
   site: SiteRead | None = Field(default=None, description="The site of `site_id`. Only with `expand=true`.")
   person: PersonRead | None = Field(default=None, description="The contact person of `person_id`. Only with `expand=true`.")

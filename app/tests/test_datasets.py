@@ -549,7 +549,7 @@ async def test_refused_delete_queues_no_dataset_cleanup_job(client, session):
   assert (await session.exec(select(Job).where(Job.type == JobType.dataset_cleanup))).all() == []
 
 
-@pytest.mark.parametrize(("field", "value", "endpoint"), [("status", "published", "status"), ("created_by", 7, "creator")])
+@pytest.mark.parametrize(("field", "value", "endpoint"), [("status", "published", "status"), ("created_by", "7", "creator")])
 async def test_owner_fields_have_their_own_endpoints(client, field, value, endpoint):
   response = await client.post("/datasets", json={"title": "Data", field: value})
   assert response.status_code == 422
@@ -588,10 +588,10 @@ async def test_set_an_invalid_status(client, body):
 
 async def test_change_the_creator(client):
   created = await create(client)
-  assert created["created_by"] == 1  # the owner the `client` signs in as
-  response = await client.put(f"/datasets/{created['id']}/creator", json={"created_by": 4182730})
+  assert created["created_by"] == "1"  # the owner the `client` signs in as
+  response = await client.put(f"/datasets/{created['id']}/creator", json={"created_by": "4182730"})
   assert response.status_code == 200
-  assert response.json()["created_by"] == 4182730
+  assert response.json()["created_by"] == "4182730"
   assert response.json()["version"] == 2
 
   response = await client.put(f"/datasets/{created['id']}/creator", json={"created_by": None})  # owners only
@@ -605,7 +605,16 @@ async def test_creator_is_required(client):
   assert response.status_code == 422
 
 
-@pytest.mark.parametrize(("endpoint", "body"), [("status", {"status": "published"}), ("creator", {"created_by": 7})])
+@pytest.mark.parametrize(("endpoint", "body"), [("status", {"status": "published"}), ("creator", {"created_by": "7"})])
 async def test_owner_fields_of_a_missing_dataset(client, endpoint, body):
   response = await client.put(f"/datasets/999999/{endpoint}", json=body)
   assert response.status_code == 404
+
+
+async def test_creator_is_a_string(client):
+  created = await create(client)
+  response = await client.put(f"/datasets/{created['id']}/creator", json={"created_by": 4182730})  # GitHub's numeric ID
+  assert response.status_code == 422
+  response = await client.put(f"/datasets/{created['id']}/creator", json={"created_by": "auth0|5f1c"})  # what another provider might use
+  assert response.json()["created_by"] == "auth0|5f1c"
+  assert (await client.put(f"/datasets/{created['id']}/creator", json={"created_by": ""})).status_code == 422

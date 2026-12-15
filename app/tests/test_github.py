@@ -55,7 +55,7 @@ async def test_sign_in(anon_client, fake_github, github_role, role):
   body = response.json()
   assert body["token_type"] == "bearer"
   assert body["expires_in"] == 12 * 3600
-  assert body["user"] == {"id": 583231, "login": "octocat", "role": role}
+  assert body["user"] == {"id": "583231", "login": "octocat", "role": role}
 
   me = await anon_client.get("/auth/me", headers={"Authorization": f"Bearer {body['access_token']}"})
   assert me.status_code == 200

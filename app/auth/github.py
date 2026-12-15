@@ -134,4 +134,4 @@ async def sign_in(code: str, redirect_uri: str) -> CurrentUser:
   if role is None:
     raise ApiError(403, "not_in_team", f"{github_user.login} isn't a member of the Datalakes team on GitHub. Ask an owner to add you.")
 
-  return CurrentUser(id=github_user.id, login=github_user.login, role=role)
+  return CurrentUser(id=str(github_user.id), login=github_user.login, role=role)

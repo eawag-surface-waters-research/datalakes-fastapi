@@ -1,6 +1,5 @@
 from datetime import datetime
 
-import sqlalchemy as sa
 from sqlmodel import Field
 
 from app.enums import DatasetKind, DatasetStatus
@@ -25,4 +24,4 @@ class Dataset(DatasetBase, table=True):
   built_at: datetime | None = Field(default=None, sa_type=TIMESTAMPTZ)
   created_at: datetime | None = created_at_field()
   updated_at: datetime | None = updated_at_field()
-  created_by: int | None = Field(default=None, sa_type=sa.BigInteger)  # the user ID of whoever created the dataset
+  created_by: str | None = None  # the user ID of whoever created the dataset

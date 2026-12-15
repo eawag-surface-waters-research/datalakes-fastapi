@@ -72,7 +72,7 @@ def issue_token(user: CurrentUser) -> tuple[str, int]:
   """A Datalakes token for the user, and the seconds until it expires."""
   ttl = token_ttl()
   now = datetime.now(UTC)
-  claims = {"sub": str(user.id), "login": user.login, "role": user.role.value, "iat": now, "exp": now + ttl}
+  claims = {"sub": user.id, "login": user.login, "role": user.role.value, "iat": now, "exp": now + ttl}
   return jwt.encode(claims, auth_secret(), algorithm=TOKEN_ALGORITHM), int(ttl.total_seconds())
 
 
@@ -80,7 +80,7 @@ def decode_token(token: str) -> CurrentUser | None:
   """The user a Datalakes token was issued to, or `None` if the token is invalid or has expired."""
   try:
     claims = jwt.decode(token, auth_secret(), algorithms=[TOKEN_ALGORITHM], options={"require": ["sub", "exp"]})
-    return CurrentUser(id=int(claims["sub"]), login=claims["login"], role=claims["role"])
+    return CurrentUser(id=claims["sub"], login=claims["login"], role=claims["role"])
   except jwt.InvalidTokenError, KeyError, ValueError:  # ValueError includes a claim that doesn't fit `CurrentUser`
     return None
 

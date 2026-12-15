@@ -355,7 +355,7 @@ async def set_dataset_status(
 async def set_dataset_creator(
   dataset_id: int,
   data: Annotated[
-    DatasetCreatorUpdate, Body(openapi_examples={"creator": {"summary": "Hand the dataset to another user", "value": {"created_by": 4182730}}})
+    DatasetCreatorUpdate, Body(openapi_examples={"creator": {"summary": "Hand the dataset to another user", "value": {"created_by": "4182730"}}})
   ],
   session: SessionDep,
 ):

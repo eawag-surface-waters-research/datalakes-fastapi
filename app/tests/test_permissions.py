@@ -95,11 +95,11 @@ EDITOR = [
   ("DELETE", f"/collections/{MISSING}/datasets/{{id}}"),
 ]
 
-CREATOR = 7
-OTHER_USER = 8
+CREATOR = "7"
+OTHER_USER = "8"
 
 
-async def add_dataset(session, created_by: int | None = CREATOR) -> Dataset:
+async def add_dataset(session, created_by: str | None = CREATOR) -> Dataset:
   dataset = Dataset(title="Thermistor chain", created_by=created_by)
   session.add(dataset)
   await session.commit()

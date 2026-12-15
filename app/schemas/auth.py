@@ -8,7 +8,7 @@ from app.enums import Role
 class CurrentUser(BaseModel):
   """A signed-in member of the Datalakes team."""
 
-  id: int = Field(description="The user's ID at the sign-in provider.", examples=[583231])
+  id: str = Field(min_length=1, description="The user's ID at the sign-in provider.", examples=["583231"])
   login: str = Field(description="The user name at the sign-in provider.", examples=["octocat"])
   role: Role = Field(description="What the user may do: `user` or `owner`.")
 
