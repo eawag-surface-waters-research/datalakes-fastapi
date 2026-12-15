@@ -1812,7 +1812,7 @@ paths:
                   fixed: false
                   entry_count: 2
                 - name: persons
-                  description: Contact persons of datasets. Emails are left out.
+                  description: Contact persons of datasets.
                   fixed: false
                   entry_count: 1
                 - name: licenses
@@ -5416,7 +5416,6 @@ components:
         email:
           type: [string, "null"]
           format: email
-          description: Only returned to members of the Datalakes GitHub team.
 
     Person:
       allOf:

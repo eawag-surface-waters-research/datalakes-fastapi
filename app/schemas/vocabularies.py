@@ -69,11 +69,12 @@ class ParameterRead(ParameterBase):
 
 
 class PersonEntry(SQLModel):
-  """A person of the `persons` vocabulary, without the email."""
+  """A person of the `persons` vocabulary."""
 
   id: int
   name: str
   organisation_id: int | None = Field(schema_extra={"examples": [1]})
+  email: str | None = None
   organisation: OrganisationRead | None = Field(
     default=None, description="The organisation of `organisation_id`, or `null`. Only with `expand=true`."
   )

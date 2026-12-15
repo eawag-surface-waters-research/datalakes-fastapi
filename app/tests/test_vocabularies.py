@@ -86,17 +86,29 @@ async def test_list_organisations_and_licenses(client):
   assert await entries(client, "licenses") == [{"id": 1, "name": "CC BY 4.0", "description": None, "link": None}]
 
 
-async def test_list_persons_without_emails(client):
+async def test_list_persons(client):
   assert await entries(client, "persons") == [
-    {"id": 2, "name": "Anna Smith", "organisation_id": None, "organisation": None},
-    {"id": 1, "name": "John Doe", "organisation_id": 1, "organisation": {"id": 1, "name": "Eawag", "link": "https://www.eawag.ch/"}},
+    {"id": 2, "name": "Anna Smith", "organisation_id": None, "email": "anna.smith@example.com", "organisation": None},
+    {
+      "id": 1,
+      "name": "John Doe",
+      "organisation_id": 1,
+      "email": "john.doe@example.com",
+      "organisation": {"id": 1, "name": "Eawag", "link": "https://www.eawag.ch/"},
+    },
   ]
+
+
+async def test_emails_are_public(anon_client):
+  response = await anon_client.get("/vocabularies/persons")
+  assert response.status_code == 200
+  assert [person["email"] for person in response.json()] == ["anna.smith@example.com", "john.doe@example.com"]
 
 
 async def test_list_persons_without_expand(client):
   assert await entries(client, "persons", expand="false") == [
-    {"id": 2, "name": "Anna Smith", "organisation_id": None},
-    {"id": 1, "name": "John Doe", "organisation_id": 1},
+    {"id": 2, "name": "Anna Smith", "organisation_id": None, "email": "anna.smith@example.com"},
+    {"id": 1, "name": "John Doe", "organisation_id": 1, "email": "john.doe@example.com"},
   ]
 
 
@@ -141,11 +153,11 @@ async def test_add_entry(client, vocabulary, data):
   assert body in await entries(client, vocabulary)
 
 
-async def test_add_person_keeps_the_email(client, session):
+async def test_add_person_with_an_email(client, session):
   response = await client.post("/vocabularies/persons", json={"name": "Jane Doe", "organisation_id": 2, "email": "jane.doe@example.com"})
   assert response.status_code == 201, response.json()
   body = response.json()
-  assert body == {"id": body["id"], "name": "Jane Doe", "organisation_id": 2}
+  assert body == {"id": body["id"], "name": "Jane Doe", "organisation_id": 2, "email": "jane.doe@example.com"}
   person = (await session.exec(select(Person).where(Person.id == body["id"]))).one()
   assert person.email == "jane.doe@example.com"
 
@@ -220,7 +232,7 @@ async def test_update_parameter(client):
 
 async def test_update_person(client, session):
   body = await update(client, "persons", 1, {"organisation_id": 2, "email": "john@example.org"})
-  assert body == {"id": 1, "name": "John Doe", "organisation_id": 2}
+  assert body == {"id": 1, "name": "John Doe", "organisation_id": 2, "email": "john@example.org"}
   person = await session.get(Person, 1)
   await session.refresh(person)
   assert person.email == "john@example.org"

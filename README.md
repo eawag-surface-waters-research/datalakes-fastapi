@@ -70,13 +70,14 @@ docker compose up --build -d
 
 ## Authentication
 
-Authentication uses OAuth2 with the GitHub API. GET requests are public however; POST, PUT & DELETE requests require
-login with a GitHub account. This can be done using the Swagger documentation or via the Datalakes website.
+Reading is public. Everything else needs a GitHub sign-in.
+Members of the [Datalakes team](https://github.com/orgs/eawag-surface-waters-research/teams/datalakes) are users and can edit their own datasets.
+Maintainers are owners and can edit everything.
+Who may call what is in [docs/access-rules.md](docs/access-rules.md).
 
-Permissions are controlled using the Datalakes GitHub team: https://github.com/orgs/eawag-surface-waters-research/teams/datalakes
-
-Maintainers of the Datalakes team have full admin rights whereas members are only able to add and edit only their
-own datasets (limited rights).
+To set it up, create a GitHub OAuth App whose callback URL covers the redirect URIs in use (locally
+`http://127.0.0.1:8000/admin/docs/oauth2-redirect`), and fill in the `AUTH_*` and `GITHUB_*` variables from `env.example`.
+If the organisation restricts third-party access, an owner must approve the App first.
 
 ## Local Development
 

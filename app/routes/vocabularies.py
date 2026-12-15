@@ -75,7 +75,7 @@ VOCABULARIES: dict[VocabularyName, Vocabulary] = {
     datasets=lambda id: col(Dataset.organisation_id) == id,
   ),
   VocabularyName.persons: Vocabulary(
-    "Contact persons of datasets. Emails are left out.",
+    "Contact persons of datasets.",
     PersonEntry,
     Person,
     PersonBase,
