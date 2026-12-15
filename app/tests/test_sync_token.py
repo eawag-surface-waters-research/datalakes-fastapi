@@ -1,6 +1,6 @@
+from app.auth import hash_sync_token
 from app.enums import DatasetKind
 from app.models import SyncToken
-from app.routes.maintenance import hash_sync_token
 from app.tests.test_sync import add_dataset
 
 

@@ -1,4 +1,3 @@
-import hashlib
 import secrets
 from datetime import UTC, datetime
 
@@ -7,7 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 
-from app.auth import EDITOR_RESPONSES, OWNER_RESPONSES, REQUIRE_EDITOR, REQUIRE_OWNER
+from app.auth import EDITOR_RESPONSES, OWNER_RESPONSES, REQUIRE_EDITOR, REQUIRE_OWNER, SYNC_TOKEN_PREFIX, hash_sync_token
 from app.database import SessionDep
 from app.enums import DatasetKind, JobStatus, JobType, RegenerateRunStatus
 from app.errors import ApiError, ErrorResponse, not_found
@@ -290,14 +289,6 @@ async def clean_up(session: SessionDep):
   **Access:** owner.
   """
   return await enqueue(session, JobType.cleanup)
-
-
-SYNC_TOKEN_PREFIX = "dl_sync_"
-
-
-def hash_sync_token(token: str) -> str:
-  """The hash stored for a sync token"""
-  return hashlib.sha256(token.encode()).hexdigest()
 
 
 @datasets_router.post(

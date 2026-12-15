@@ -9,6 +9,8 @@ import pytest
 from app.enums import JobType, Role
 from app.models import Dataset, Job
 from app.tests import auth_headers
+from app.tests.test_sync import add_dataset as add_syncable_dataset
+from app.tests.test_sync import add_variable
 
 MISSING = 999999
 
@@ -91,6 +93,7 @@ EDITOR = [
   ("PUT", "/datasets/{id}/source"),
   ("DELETE", "/datasets/{id}/source"),
   ("POST", "/datasets/{id}/fetch"),
+  ("POST", "/datasets/{id}/sync"),
   ("POST", "/datasets/{id}/rebuild"),
   ("POST", "/datasets/{id}/inspect"),
   ("POST", "/datasets/{id}/sync-token"),
@@ -226,3 +229,58 @@ async def test_new_creator_can_modify_the_dataset(anon_client, session):
   assert new.status_code == 200
   old = await anon_client.patch(f"/datasets/{dataset.id}", headers=auth_headers(Role.user, user_id=CREATOR), json={"title": "Old"})
   assert old.status_code == 403
+
+
+async def sync_token(client, session) -> tuple[int, str]:
+  """A dataset that can be synced, and its sync token, created by an owner."""
+  dataset = await add_syncable_dataset(session)
+  await add_variable(session, dataset.id)
+  response = await client.post(f"/datasets/{dataset.id}/sync-token")
+  assert response.status_code == 201
+  return dataset.id, response.json()["token"]
+
+
+def bearer(token: str) -> dict[str, str]:
+  return {"Authorization": f"Bearer {token}"}
+
+
+async def test_sync_with_the_sync_token(client, anon_client, session):
+  dataset_id, token = await sync_token(client, session)
+  response = await anon_client.post(f"/datasets/{dataset_id}/sync", headers=bearer(token))
+  assert response.status_code == 202
+  assert response.json()["type"] == "sync"
+
+
+async def test_sync_token_of_another_dataset(client, anon_client, session):
+  _, token = await sync_token(client, session)
+  other_id, _ = await sync_token(client, session)
+  response = await anon_client.post(f"/datasets/{other_id}/sync", headers=bearer(token))
+  assert response.status_code == 403
+  assert response.json()["code"] == "invalid_sync_token"
+
+
+async def test_replaced_sync_token_stops_working(client, anon_client, session):
+  dataset_id, old = await sync_token(client, session)
+  assert (await client.post(f"/datasets/{dataset_id}/sync-token")).status_code == 201
+  response = await anon_client.post(f"/datasets/{dataset_id}/sync", headers=bearer(old))
+  assert response.status_code == 403
+  assert response.json()["code"] == "invalid_sync_token"
+
+
+async def test_made_up_sync_token(anon_client, session):
+  dataset = await add_syncable_dataset(session)  # has no sync token at all
+  response = await anon_client.post(f"/datasets/{dataset.id}/sync", headers=bearer(f"dl_sync_{dataset.id}_guess"))
+  assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+  "endpoint",
+  [("POST", "/datasets/{id}/fetch"), ("PATCH", "/datasets/{id}"), ("POST", "/datasets/{id}/sync-token"), ("GET", "/auth/me")],
+  ids=endpoint_id,
+)
+async def test_sync_token_works_only_for_syncing(client, anon_client, session, endpoint):
+  dataset_id, token = await sync_token(client, session)
+  method, path = endpoint
+  response = await anon_client.request(method, path.format(id=dataset_id), headers=bearer(token), json={})
+  assert response.status_code == 401
+  assert response.json()["code"] == "invalid_token"

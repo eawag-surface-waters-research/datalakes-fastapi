@@ -6,19 +6,21 @@ The API then issues its own token, a JWT signed with `AUTH_SECRET` that holds th
 Clients send it as `Authorization: Bearer <token>`. A role change at the provider applies at the next sign-in.
 """
 
+import hashlib
+import hmac
 import os
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 import jwt
 from fastapi import Depends
-from fastapi.security import OAuth2AuthorizationCodeBearer
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, OAuth2AuthorizationCodeBearer
 
 from app.auth import github as provider
 from app.database import SessionDep
 from app.enums import Role
 from app.errors import ApiError, ErrorResponse, not_found
-from app.models import Dataset
+from app.models import Dataset, SyncToken
 from app.schemas.auth import CurrentUser
 
 TOKEN_URL = "/auth/token"
@@ -148,11 +150,50 @@ async def dataset_editor(dataset_id: int, session: SessionDep, user: UserDep) ->
   return user
 
 
+# Sync tokens: one per dataset, for external callers such as a processing pipeline, which may only trigger a sync of that dataset.
+# They're stored hashed (`sync_tokens`). Everywhere else a sync token fails as an invalid Datalakes token.
+
+SYNC_TOKEN_PREFIX = "dl_sync_"
+
+sync_token_scheme = HTTPBearer(
+  scheme_name="Sync token",
+  description="A dataset's sync token (`dl_sync_…`), from `POST /datasets/{dataset_id}/sync-token`. Only for syncing that dataset.",
+  auto_error=False,
+)
+
+
+def hash_sync_token(token: str) -> str:
+  """The hash stored for a sync token"""
+  return hashlib.sha256(token.encode()).hexdigest()
+
+
+async def is_sync_token_of(session: SessionDep, dataset_id: int, token: str) -> bool:
+  stored = await session.get(SyncToken, dataset_id)
+  return stored is not None and hmac.compare_digest(stored.token_hash, hash_sync_token(token))
+
+
+async def sync_access(
+  dataset_id: int,
+  session: SessionDep,
+  token: Annotated[str | None, Depends(oauth2_scheme)],
+  _: Annotated[HTTPAuthorizationCredentials | None, Depends(sync_token_scheme)],  # only so the docs offer the sync token
+) -> None:
+  """The dataset's sync token, or a signed-in user who is the dataset's creator or an owner."""
+  if token is not None and token.startswith(SYNC_TOKEN_PREFIX):
+    if not await is_sync_token_of(session, dataset_id, token):
+      raise ApiError(403, "invalid_sync_token", f"The token isn't the sync token of dataset {dataset_id}.")
+    return
+
+  user = await current_user(await optional_user(token))
+  await check_dataset_editor(session, user, dataset_id)
+
+
 # For the routes: `dependencies=REQUIRE_USER` and `responses={**USER_RESPONSES, ...}`, the same for owners, and for the creator of
 # the dataset in the path or an owner (`REQUIRE_EDITOR`, `EDITOR_RESPONSES`).
 REQUIRE_USER = [Depends(current_user)]
 REQUIRE_OWNER = [Depends(current_owner)]
 REQUIRE_EDITOR = [Depends(dataset_editor)]
+REQUIRE_SYNC_ACCESS = [Depends(sync_access)]  # the dataset's sync token, its creator or an owner
 
 NOT_SIGNED_IN: dict[str, Any] = {
   "model": ErrorResponse,
@@ -166,4 +207,12 @@ OWNER_RESPONSES: dict[int | str, dict[str, Any]] = {
 EDITOR_RESPONSES: dict[int | str, dict[str, Any]] = {
   401: NOT_SIGNED_IN,
   403: {"model": ErrorResponse, "description": "Signed in, but neither the dataset's creator nor an owner (`not_dataset_creator`)."},
+}
+SYNC_RESPONSES: dict[int | str, dict[str, Any]] = {
+  401: NOT_SIGNED_IN,
+  403: {
+    "model": ErrorResponse,
+    "description": "Signed in, but neither the dataset's creator nor an owner (`not_dataset_creator`), "
+    "or a sync token that isn't this dataset's (`invalid_sync_token`).",
+  },
 }

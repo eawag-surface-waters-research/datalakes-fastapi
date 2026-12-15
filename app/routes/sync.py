@@ -4,7 +4,7 @@ from fastapi import APIRouter
 from sqlmodel import col, select
 
 from app import inspection, matching
-from app.auth import EDITOR_RESPONSES, REQUIRE_EDITOR
+from app.auth import EDITOR_RESPONSES, REQUIRE_EDITOR, REQUIRE_SYNC_ACCESS, SYNC_RESPONSES
 from app.database import SessionDep
 from app.enums import DatasetKind, JobStatus, JobType
 from app.errors import ApiError, ErrorResponse, not_found
@@ -172,7 +172,9 @@ async def fetch_dataset(dataset_id: int, session: SessionDep):
   response_model=JobRead,
   status_code=202,
   summary="Update a dataset from its source",
+  dependencies=REQUIRE_SYNC_ACCESS,
   responses={
+    **SYNC_RESPONSES,
     **job_accepted_response(JobType.sync),
     **NOT_FOUND_RESPONSE,
     **CONFLICT_RESPONSE,
