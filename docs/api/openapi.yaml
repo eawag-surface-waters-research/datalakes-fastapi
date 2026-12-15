@@ -513,7 +513,7 @@ paths:
       operationId: setDatasetCreator
       summary: Change a dataset's creator
       description: |
-        Hands the dataset to another user, e.g. when its creator leaves: the new creator can modify it, and the old one no longer can. `null` leaves the dataset to owners only, like the datasets migrated from the old system. Increases `version`.
+        Hands the dataset to another user, e.g. when its creator leaves: the new creator can modify it, and the old one no longer can. `null` leaves the dataset to owners only, like the datasets migrated from the old system. Increases `version`, unless the creator stays the same.
 
         The ID isn't checked against GitHub: get it from `https://api.github.com/users/{login}`, or from `GET /auth/me` when the person is signed in.
 

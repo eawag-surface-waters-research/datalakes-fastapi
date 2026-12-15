@@ -13,6 +13,15 @@ from app.routes.datasets import REFERENCES
 NO_REFERENCES = {"site": None, "person": None, "organisation": None, "license": None}
 
 
+async def create_published(client, **data) -> dict:
+  """A new dataset, published by an owner, as the status endpoint returns it."""
+  created = await client.post("/datasets", json=data)
+  assert created.status_code == 201
+  response = await client.put(f"/datasets/{created.json()['id']}/status", json={"status": "published"})
+  assert response.status_code == 200
+  return response.json()
+
+
 async def test_create_dataset_defaults_to_a_draft(client):
   response = await client.post("/datasets", json={"title": "Lake Geneva CTD casts at SHL2"})
   assert response.status_code == 201
@@ -31,7 +40,6 @@ async def test_create_dataset_with_all_fields(client):
   data = {
     "title": "LéXPLORE thermistor chain",
     "description": "Water temperature every 10 minutes.",
-    "status": "published",
     "feature_type": "timeSeriesProfile",
     "origin": "measurement",
     "plot_config": {"colors": "Rainbow"},
@@ -44,7 +52,7 @@ async def test_create_dataset_with_all_fields(client):
 
 
 async def test_create_link_dataset(client):
-  data = {"title": "Lake Geneva 3D model", "kind": "link", "status": "published", "external_url": "https://www.alplakes.eawag.ch/geneva"}
+  data = {"title": "Lake Geneva 3D model", "kind": "link", "external_url": "https://www.alplakes.eawag.ch/geneva"}
   response = await client.post("/datasets", json=data)
   assert response.status_code == 201
   assert response.json()["kind"] == "link"
@@ -191,7 +199,7 @@ async def test_get_unknown_dataset(client):
 
 async def test_list_datasets_leaves_out_drafts(client):
   assert (await client.get("/datasets")).json() == []
-  published = (await client.post("/datasets", json={"title": "Published", "status": "published"})).json()
+  published = await create_published(client, title="Published")
   draft = (await client.post("/datasets", json={"title": "Draft"})).json()
 
   assert (await client.get("/datasets")).json() == [published | NO_REFERENCES]
@@ -200,9 +208,9 @@ async def test_list_datasets_leaves_out_drafts(client):
 
 async def test_list_datasets_expands_references(client, references):
   with_references = {"site_id": 1, "person_id": 3, "organisation_id": 1, "license_id": 4}
-  first = (await client.post("/datasets", json={"title": "A", "status": "published", **with_references})).json()
-  second = (await client.post("/datasets", json={"title": "B", "status": "published", "site_id": 1})).json()
-  third = (await client.post("/datasets", json={"title": "C", "status": "published"})).json()
+  first = await create_published(client, title="A", **with_references)
+  second = await create_published(client, title="B", site_id=1)
+  third = await create_published(client, title="C")
 
   assert (await client.get("/datasets")).json() == [
     first | references,
@@ -215,7 +223,7 @@ async def test_list_datasets_expands_references(client, references):
 async def test_list_datasets_expands_with_one_query_per_reference(client, references):
   """However many datasets are listed, expanding takes one query per kind of reference, not one per dataset."""
   for title in "ABCDEF":
-    await client.post("/datasets", json={"title": title, "status": "published", "site_id": 1, "person_id": 3, "organisation_id": 1, "license_id": 4})
+    await create_published(client, title=title, site_id=1, person_id=3, organisation_id=1, license_id=4)
 
   statements = []
 
@@ -367,16 +375,16 @@ async def create(client, **data) -> dict:
 
 async def test_update_dataset(client):
   created = await create(client, description="Old", origin="measurement")
-  response = await client.patch(f"/datasets/{created['id']}", json={"status": "published", "description": None})
+  response = await client.patch(f"/datasets/{created['id']}", json={"title": "New", "description": None})
   assert response.status_code == 200
   body = response.json()
-  assert body["status"] == "published"
+  assert body["title"] == "New"
   assert body["description"] is None  # `null` clears a field
   assert body["origin"] == "measurement"  # fields not sent stay as they are
   assert body["version"] == 2
   assert body["updated_at"] >= created["updated_at"]
   assert "site" not in body  # references are never expanded here
-  assert (await client.get(f"/datasets/{created['id']}")).json()["status"] == "published"
+  assert (await client.get(f"/datasets/{created['id']}")).json()["title"] == "New"
 
 
 async def test_update_without_changes_keeps_the_version(client):
@@ -539,3 +547,65 @@ async def test_refused_delete_queues_no_dataset_cleanup_job(client, session):
   await session.commit()
   assert (await client.delete(f"/datasets/{created['id']}")).status_code == 409
   assert (await session.exec(select(Job).where(Job.type == JobType.dataset_cleanup))).all() == []
+
+
+@pytest.mark.parametrize(("field", "value", "endpoint"), [("status", "published", "status"), ("created_by", 7, "creator")])
+async def test_owner_fields_have_their_own_endpoints(client, field, value, endpoint):
+  response = await client.post("/datasets", json={"title": "Data", field: value})
+  assert response.status_code == 422
+  assert response.json()["detail"] == f"{field} can't be set here: owners change it with PUT /datasets/{{dataset_id}}/{endpoint}"
+
+  created = await create(client)
+  response = await client.patch(f"/datasets/{created['id']}", json={field: value})
+  assert response.status_code == 422
+  assert endpoint in response.json()["detail"]
+
+
+async def test_publish_and_unpublish(client):
+  created = await create(client)
+  response = await client.put(f"/datasets/{created['id']}/status", json={"status": "published"})
+  assert response.status_code == 200
+  assert response.json()["status"] == "published"
+  assert response.json()["version"] == 2
+  assert "site" not in response.json()  # references are never expanded here
+  assert [dataset["id"] for dataset in (await client.get("/datasets")).json()] == [created["id"]]
+
+  again = await client.put(f"/datasets/{created['id']}/status", json={"status": "published"})
+  assert again.json()["version"] == 2  # nothing changed
+
+  response = await client.put(f"/datasets/{created['id']}/status", json={"status": "draft"})
+  assert response.json()["status"] == "draft"
+  assert response.json()["version"] == 3
+  assert (await client.get("/datasets")).json() == []
+
+
+@pytest.mark.parametrize("body", [{}, {"status": "archived"}, {"status": None}])
+async def test_set_an_invalid_status(client, body):
+  created = await create(client)
+  response = await client.put(f"/datasets/{created['id']}/status", json=body)
+  assert response.status_code == 422
+
+
+async def test_change_the_creator(client):
+  created = await create(client)
+  assert created["created_by"] == 1  # the owner the `client` signs in as
+  response = await client.put(f"/datasets/{created['id']}/creator", json={"created_by": 4182730})
+  assert response.status_code == 200
+  assert response.json()["created_by"] == 4182730
+  assert response.json()["version"] == 2
+
+  response = await client.put(f"/datasets/{created['id']}/creator", json={"created_by": None})  # owners only
+  assert response.json()["created_by"] is None
+  assert response.json()["version"] == 3
+
+
+async def test_creator_is_required(client):
+  created = await create(client)
+  response = await client.put(f"/datasets/{created['id']}/creator", json={})
+  assert response.status_code == 422
+
+
+@pytest.mark.parametrize(("endpoint", "body"), [("status", {"status": "published"}), ("creator", {"created_by": 7})])
+async def test_owner_fields_of_a_missing_dataset(client, endpoint, body):
+  response = await client.put(f"/datasets/999999/{endpoint}", json=body)
+  assert response.status_code == 404

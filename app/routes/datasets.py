@@ -5,16 +5,26 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 
-from app.auth import EDITOR_RESPONSES, REQUIRE_EDITOR, USER_RESPONSES, UserDep
+from app.auth import EDITOR_RESPONSES, NOT_SIGNED_IN, OWNER_RESPONSES, REQUIRE_EDITOR, REQUIRE_OWNER, USER_RESPONSES, OptionalUserDep, UserDep
 from app.database import SessionDep
-from app.enums import DatasetKind, DatasetSort, DatasetStatus, FeatureType, JobType
+from app.enums import DatasetKind, DatasetSort, DatasetStatus, FeatureType, JobType, Role
 from app.errors import ApiError, ErrorResponse, not_found
 from app.models import CollectionDataset, Dataset, License, Organisation, Person, Site, Variable
 from app.openapi import PUBLIC_TAG
 from app.params import Bbox, End, Expand, Start, parse_bbox, parse_time_range
 from app.references import Reference, check_references, expand_references
 from app.routes.sync import CONFLICT_RESPONSE, ensure_no_active_job
-from app.schemas import DatasetCreate, DatasetRead, DatasetUpdate, LicenseRead, OrganisationRead, PersonRead, SiteRead
+from app.schemas import (
+  DatasetCreate,
+  DatasetCreatorUpdate,
+  DatasetRead,
+  DatasetStatusUpdate,
+  DatasetUpdate,
+  LicenseRead,
+  OrganisationRead,
+  PersonRead,
+  SiteRead,
+)
 from app.worker.queue import enqueue
 
 router = APIRouter(prefix="/datasets", tags=["Datasets"])
@@ -33,10 +43,14 @@ REFERENCES: dict[str, Reference] = {
   response_model_exclude_unset=True,  # leaves out the referenced objects unless they're expanded
   summary="List datasets",
   tags=[PUBLIC_TAG],
-  responses={400: {"model": ErrorResponse, "description": "The request makes no sense, e.g. `start` is after `end`."}},
+  responses={
+    400: {"model": ErrorResponse, "description": "The request makes no sense, e.g. `start` is after `end`."},
+    401: {**NOT_SIGNED_IN, "description": "Drafts were requested without signing in, or the token is invalid or has expired."},
+  },
 )
 async def list_datasets(
   session: SessionDep,
+  user: OptionalUserDep,
   q: Annotated[
     str | None, Query(min_length=1, description="Text to search for in the title and description, case-insensitive.", examples=["thermistor"])
   ] = None,
@@ -67,9 +81,16 @@ async def list_datasets(
   - `downloads`: most downloaded first.
 
   The site, contact person, organisation and license of each dataset are returned in full next to their IDs, unless `expand=false`.
+
+  **Access:** public. Listing drafts (`status=draft`): owner, or user for the drafts they created.
   """
   start_time, end_time = parse_time_range(start, end)
   query = select(Dataset).where(Dataset.status == status)
+  if status == DatasetStatus.draft:
+    if user is None:
+      raise ApiError(401, "not_authenticated", "Sign in to list drafts.", headers={"WWW-Authenticate": "Bearer"})
+    if user.role != Role.owner:
+      query = query.where(Dataset.created_by == user.id)
   if q:
     query = query.where(col(Dataset.title).icontains(q, autoescape=True) | col(Dataset.description).icontains(q, autoescape=True))
   if site_id is not None:
@@ -119,7 +140,8 @@ async def list_datasets(
 )
 async def create_dataset(data: DatasetCreate, session: SessionDep, user: UserDep):
   """
-  Creates a dataset. New datasets are drafts unless `status` says otherwise, so they can be set up before they're listed.
+  Creates a dataset. New datasets are always drafts, so they can be set up before they're listed. An owner publishes them with
+  `PUT /datasets/{dataset_id}/status`.
 
   - A **data dataset** (`kind: data`, the default) gets its variables and source afterwards, through their own endpoints.
   - A **link dataset** (`kind: link`) only describes data shown elsewhere. It needs `external_url`, and can't have variables or a source.
@@ -234,7 +256,10 @@ async def update_dataset(
     DatasetUpdate,
     Body(
       openapi_examples={
-        "publish": {"summary": "Publish a draft", "value": {"status": "published"}},
+        "description": {
+          "summary": "Change the description",
+          "value": {"description": "Monthly CTD casts at the deepest point of Lake Geneva (SHL2), from the surface to 309 m, since 1957."},
+        },
       }
     ),
   ],
@@ -245,8 +270,9 @@ async def update_dataset(
   a request that changes nothing leaves it as it is.
 
   - `kind` can't be changed.
-  - `status` can't be `null`.
   - `feature_type` can't be changed once the dataset has been built.
+  - The status and the creator have their own endpoints, for owners only: `PUT /datasets/{dataset_id}/status` and
+    `PUT /datasets/{dataset_id}/creator`.
 
   The response has the IDs of the site, contact person, organisation and license only.
 
@@ -277,6 +303,81 @@ async def update_dataset(
   changed = {field: value for field, value in changes.items() if getattr(dataset, field) != value}
   if changed:
     dataset.sqlmodel_update(changed)
+    dataset.version += 1
+    session.add(dataset)
+    await session.commit()
+    await session.refresh(dataset)
+
+  return dataset
+
+
+NOT_FOUND = {404: {"model": ErrorResponse, "description": "The dataset doesn't exist."}}
+
+
+@router.put(
+  "/{dataset_id}/status",
+  response_model=DatasetRead,
+  response_model_exclude_unset=True,  # leaves out the referenced objects, which are never expanded here
+  summary="Publish or unpublish a dataset",
+  dependencies=REQUIRE_OWNER,
+  responses={**OWNER_RESPONSES, **NOT_FOUND},
+)
+async def set_dataset_status(
+  dataset_id: int,
+  data: Annotated[
+    DatasetStatusUpdate,
+    Body(
+      openapi_examples={
+        "publish": {"summary": "Publish a draft", "value": {"status": "published"}},
+        "unpublish": {"summary": "Hide a dataset from lists again", "value": {"status": "draft"}},
+      }
+    ),
+  ],
+  session: SessionDep,
+):
+  """
+  Sets the dataset's status to `published` or `draft`.
+  Setting the status it already has changes nothing. Otherwise `version` increases.
+
+  **Access:** owner.
+  """
+  return await set_dataset_field(session, dataset_id, "status", data.status)
+
+
+@router.put(
+  "/{dataset_id}/creator",
+  response_model=DatasetRead,
+  response_model_exclude_unset=True,  # leaves out the referenced objects, which are never expanded here
+  summary="Change a dataset's creator",
+  dependencies=REQUIRE_OWNER,
+  responses={**OWNER_RESPONSES, **NOT_FOUND},
+)
+async def set_dataset_creator(
+  dataset_id: int,
+  data: Annotated[
+    DatasetCreatorUpdate, Body(openapi_examples={"creator": {"summary": "Hand the dataset to another user", "value": {"created_by": 4182730}}})
+  ],
+  session: SessionDep,
+):
+  """
+  Hands the dataset to another user.
+  `null` leaves the dataset to owners only.
+  Increases `version`, unless the creator stays the same.
+
+  **Access:** owner.
+  """
+  return await set_dataset_field(session, dataset_id, "created_by", data.created_by)
+
+
+async def set_dataset_field(session: SessionDep, dataset_id: int, field: str, value: object) -> Dataset:
+  """Sets one field of the dataset, and increases its `version` if the field changes."""
+  # Locked, so two concurrent changes can't both increase `version` from the same value
+  dataset = await session.get(Dataset, dataset_id, with_for_update=True)
+  if dataset is None:
+    raise not_found("Dataset", dataset_id)
+
+  if getattr(dataset, field) != value:
+    setattr(dataset, field, value)
     dataset.version += 1
     session.add(dataset)
     await session.commit()

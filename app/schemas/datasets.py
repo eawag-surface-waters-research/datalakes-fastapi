@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Self
 
-from pydantic import ConfigDict, field_validator, model_validator
+from pydantic import ConfigDict, model_validator
 from pydantic_core import PydanticCustomError
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
@@ -16,9 +16,6 @@ from app.sql import enum_type
 class DatasetBase(SQLModel):
   title: str | None = Field(default=None, min_length=1)
   description: str | None = None
-  status: DatasetStatus = Field(
-    default=DatasetStatus.draft, index=True, sa_type=enum_type(DatasetStatus, "dataset_status"), sa_column_kwargs={"server_default": "draft"}
-  )
   external_url: str | None = None
   feature_type: FeatureType | None = Field(default=None, index=True, sa_type=enum_type(FeatureType, "feature_type"))
   site_id: int | None = Field(default=None, foreign_key="sites.id", index=True)
@@ -34,11 +31,28 @@ class DatasetBase(SQLModel):
   longitude: float | None = Field(default=None, ge=-180, le=180)
 
 
+def own_endpoints(data: Any) -> Any:
+  """Rejects the fields that only owners change."""
+  if isinstance(data, dict):
+    if "status" in data:
+      raise invalid("status can't be set here: owners change it with PUT /datasets/{dataset_id}/status")
+    if "created_by" in data:
+      raise invalid("created_by can't be set here: owners change it with PUT /datasets/{dataset_id}/creator")
+  return data
+
+
 class DatasetCreate(DatasetBase):
+  """A new dataset. It's always a draft and whoever creates it is its creator."""
+
   id: int | None = Field(
     default=None, ge=1, le=2**31 - 1, description="The dataset's ID. Assigned automatically if left out.", schema_extra={"examples": [512]}
   )
   kind: DatasetKind = DatasetKind.data
+
+  @model_validator(mode="before")
+  @classmethod
+  def owner_fields(cls, data: Any) -> Any:
+    return own_endpoints(data)
 
   @model_validator(mode="after")
   def check_external_url(self) -> Self:
@@ -52,14 +66,13 @@ class DatasetCreate(DatasetBase):
 class DatasetUpdate(SQLModel):
   """
   The fields to change. Fields that aren't sent stay as they are, and `null` clears a field.
-  Anything else is rejected, e.g. `kind`, which can't be changed.
+  Anything else is rejected, e.g. `kind`, which can't be changed. The status and the creator have their own endpoints.
   """
 
   model_config = ConfigDict(extra="forbid")  # type: ignore[assignment]
 
   title: str | None = Field(default=None, min_length=1)
   description: str | None = None
-  status: DatasetStatus | None = None
   external_url: str | None = None
   feature_type: FeatureType | None = None
   site_id: int | None = None
@@ -79,19 +92,22 @@ class DatasetUpdate(SQLModel):
   def kind_cant_change(cls, data: Any) -> Any:
     if isinstance(data, dict) and "kind" in data:
       raise invalid("kind can't be changed")
-    return data
+    return own_endpoints(data)
 
-  @field_validator("status")
-  @classmethod
-  def not_null(cls, value: Any) -> Any:
-    # only runs for fields that were sent, so a missing `status` is fine but `"status": null` isn't
-    if value is None:
-      raise invalid("Can't be null")
-    return value
+
+class DatasetStatusUpdate(SQLModel):
+  status: DatasetStatus = Field()
+
+
+class DatasetCreatorUpdate(SQLModel):
+  created_by: int | None = Field(
+    description="The GitHub user ID of the new creator, or `null` to leave the dataset to owners only.", schema_extra={"examples": [4182730]}
+  )
 
 
 class DatasetRead(DatasetBase):
   id: int
+  status: DatasetStatus
   kind: DatasetKind
   time_start: datetime | None
   time_end: datetime | None

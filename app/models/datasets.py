@@ -3,7 +3,7 @@ from datetime import datetime
 import sqlalchemy as sa
 from sqlmodel import Field
 
-from app.enums import DatasetKind
+from app.enums import DatasetKind, DatasetStatus
 from app.schemas.datasets import DatasetBase
 from app.sql import TIMESTAMPTZ, created_at_field, enum_type, updated_at_field
 
@@ -11,6 +11,9 @@ from app.sql import TIMESTAMPTZ, created_at_field, enum_type, updated_at_field
 class Dataset(DatasetBase, table=True):
   __tablename__ = "datasets"  # type: ignore[assignment]
   id: int | None = Field(default=None, primary_key=True)
+  status: DatasetStatus = Field(
+    default=DatasetStatus.draft, index=True, sa_type=enum_type(DatasetStatus, "dataset_status"), sa_column_kwargs={"server_default": "draft"}
+  )
   kind: DatasetKind = Field(default=DatasetKind.data, sa_type=enum_type(DatasetKind, "dataset_kind"), sa_column_kwargs={"server_default": "data"})
   time_start: datetime | None = Field(default=None, sa_type=TIMESTAMPTZ)
   time_end: datetime | None = Field(default=None, sa_type=TIMESTAMPTZ, index=True)
@@ -22,4 +25,4 @@ class Dataset(DatasetBase, table=True):
   built_at: datetime | None = Field(default=None, sa_type=TIMESTAMPTZ)
   created_at: datetime | None = created_at_field()
   updated_at: datetime | None = updated_at_field()
-  created_by: int | None = Field(default=None, sa_type=sa.BigInteger)  # TODO: fill once authentication as added back
+  created_by: int | None = Field(default=None, sa_type=sa.BigInteger)  # the user ID of whoever created the dataset

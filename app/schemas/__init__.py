@@ -1,7 +1,7 @@
 from app.schemas.auth import CurrentUser, TokenResponse
 from app.schemas.collections import CollectionBase, CollectionCreate, CollectionDetail, CollectionRead, CollectionUpdate
 from app.schemas.coverage import CoverageBase
-from app.schemas.datasets import DatasetBase, DatasetCreate, DatasetRead, DatasetSummary, DatasetUpdate
+from app.schemas.datasets import DatasetBase, DatasetCreate, DatasetCreatorUpdate, DatasetRead, DatasetStatusUpdate, DatasetSummary, DatasetUpdate
 from app.schemas.exports import ExportBase
 from app.schemas.files import FileBase, FileRead
 from app.schemas.inspect import InspectRequest
@@ -42,7 +42,9 @@ __all__ = [
   "CurrentUser",
   "DatasetBase",
   "DatasetCreate",
+  "DatasetCreatorUpdate",
   "DatasetRead",
+  "DatasetStatusUpdate",
   "DatasetSummary",
   "DatasetUpdate",
   "ExportBase",

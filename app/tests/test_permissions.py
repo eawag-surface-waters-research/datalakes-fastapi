@@ -13,6 +13,8 @@ from app.tests import auth_headers
 MISSING = 999999
 
 OWNER_ONLY = [
+  ("PUT", f"/datasets/{MISSING}/status"),
+  ("PUT", f"/datasets/{MISSING}/creator"),
   ("PATCH", f"/sites/{MISSING}"),
   ("DELETE", f"/sites/{MISSING}"),
   ("POST", "/collections"),
@@ -192,3 +194,35 @@ async def test_cancel_a_job_without_dataset(anon_client, session):
 async def test_cancel_a_job_not_signed_in(anon_client, session):
   job = await add_job(session, None)
   assert (await anon_client.post(f"/jobs/{job.id}/cancel")).status_code == 401
+
+
+async def test_listing_drafts_needs_a_sign_in(anon_client):
+  response = await anon_client.get("/datasets", params={"status": "draft"})
+  assert response.status_code == 401
+  assert response.json()["code"] == "not_authenticated"
+  assert (await anon_client.get("/datasets")).status_code == 200  # published datasets are public
+
+
+async def test_users_list_their_own_drafts(anon_client, session):
+  own = await add_dataset(session, created_by=CREATOR)
+  other = await add_dataset(session, created_by=OTHER_USER)
+  migrated = await add_dataset(session, created_by=None)
+
+  def ids(response):
+    return {dataset["id"] for dataset in response.json()}
+
+  as_user = await anon_client.get("/datasets", params={"status": "draft"}, headers=auth_headers(Role.user, user_id=CREATOR))
+  assert ids(as_user) == {own.id}
+  as_owner = await anon_client.get("/datasets", params={"status": "draft"}, headers=auth_headers(Role.owner))
+  assert ids(as_owner) == {own.id, other.id, migrated.id}
+
+
+async def test_new_creator_can_modify_the_dataset(anon_client, session):
+  dataset = await add_dataset(session, created_by=CREATOR)
+  response = await anon_client.put(f"/datasets/{dataset.id}/creator", headers=auth_headers(Role.owner), json={"created_by": OTHER_USER})
+  assert response.status_code == 200
+
+  new = await anon_client.patch(f"/datasets/{dataset.id}", headers=auth_headers(Role.user, user_id=OTHER_USER), json={"title": "New"})
+  assert new.status_code == 200
+  old = await anon_client.patch(f"/datasets/{dataset.id}", headers=auth_headers(Role.user, user_id=CREATOR), json={"title": "Old"})
+  assert old.status_code == 403
