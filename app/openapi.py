@@ -15,12 +15,12 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
 
-from app.auth import GITHUB_SCOPES, github_client_id
+from app.auth import provider
 
 PUBLIC_TAG = "Public"
 ADMIN_OPENAPI_URL = "/admin/openapi.json"
 ADMIN_DOCS_URL = "/admin/docs"
-ADMIN_OAUTH2_REDIRECT_URL = ADMIN_DOCS_URL + "/oauth2-redirect"  # where GitHub sends Swagger's sign-in back to
+ADMIN_OAUTH2_REDIRECT_URL = ADMIN_DOCS_URL + "/oauth2-redirect"  # where the sign-in provider sends Swagger's sign-in back to
 ADMIN_REDOC_URL = "/admin/redoc"
 
 
@@ -80,7 +80,7 @@ def setup_openapi(app: FastAPI) -> None:
       openapi_url=root_path + ADMIN_OPENAPI_URL,
       title=f"{app.title} (admin) - Swagger UI",
       oauth2_redirect_url=root_path + ADMIN_OAUTH2_REDIRECT_URL,
-      init_oauth={"clientId": github_client_id(), "scopes": " ".join(GITHUB_SCOPES)},
+      init_oauth={"clientId": provider.client_id(), "scopes": " ".join(provider.SCOPES)},
     )
 
   @app.get(ADMIN_OAUTH2_REDIRECT_URL, include_in_schema=False)

@@ -11,25 +11,25 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
 @router.post(
-  "/github/token",
+  "/token",
   response_model=TokenResponse,
-  summary="Sign in with GitHub",
+  summary="Sign in",
   responses={
-    401: {"model": ErrorResponse, "description": "GitHub didn't accept the sign-in code (`github_login_failed`)."},
-    403: {"model": ErrorResponse, "description": "The GitHub user isn't a member of the Datalakes team (`not_in_team`)."},
+    401: {"model": ErrorResponse, "description": "The sign-in provider didn't accept the code (`login_failed`)."},
+    403: {"model": ErrorResponse, "description": "The user isn't a member of the Datalakes team (`not_in_team`)."},
     422: {"model": ErrorResponse, "description": "The redirect URI isn't allowed (`invalid_redirect_uri`)."},
-    502: {"model": ErrorResponse, "description": "GitHub couldn't be reached (`github_unavailable`)."},
+    502: {"model": ErrorResponse, "description": "The sign-in provider couldn't be reached (`provider_unavailable`)."},
   },
 )
-async def github_token(
-  code: Annotated[str, Form(description="The code GitHub sent back to the redirect URI after the sign-in.")],
+async def token(
+  code: Annotated[str, Form(description="The code the sign-in provider sent back to the redirect URI after the sign-in.")],
   redirect_uri: Annotated[str, Form(description="The redirect URI the sign-in was started with.")],
 ):
   """
-  Exchanges the code from a GitHub sign-in for a Datalakes token.
+  Exchanges the code of a sign-in for a Datalakes token. Swagger's **Authorize** button calls this endpoint by itself.
 
-  GitHub is asked who signed in and their role in the Datalakes team: a member is a `user`, a maintainer an `owner`.
-  Someone who isn't in the team gets no token. A change in GitHub applies only at the next sign-in.
+  The sign-in provider is asked who signed in and whether they're a `user` or an `owner`.
+  Someone who isn't in the team gets no token. A change of role applies only at the next sign-in.
 
   **Access:** public.
   """

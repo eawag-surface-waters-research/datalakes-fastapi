@@ -6,11 +6,11 @@ from app.enums import Role
 
 
 class CurrentUser(BaseModel):
-  """A signed-in member of the Datalakes GitHub team."""
+  """A signed-in member of the Datalakes team."""
 
-  id: int = Field(description="The GitHub user ID.", examples=[583231])
-  login: str = Field(description="The GitHub user name.", examples=["octocat"])
-  role: Role = Field(description="`user` for a member of the Datalakes team, `owner` for a maintainer.")
+  id: int = Field(description="The user's ID at the sign-in provider.", examples=[583231])
+  login: str = Field(description="The user name at the sign-in provider.", examples=["octocat"])
+  role: Role = Field(description="What the user may do: `user` or `owner`.")
 
 
 class TokenResponse(BaseModel):

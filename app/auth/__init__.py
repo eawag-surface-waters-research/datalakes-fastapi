@@ -1,37 +1,27 @@
 """
-Sign-in with GitHub, and the Datalakes token the API issues afterwards.
+The Datalakes token and the dependencies that check who may call an endpoint.
 
-GitHub is asked only at sign-in: who the user is and their role in the Datalakes team (a member is a `user`, a maintainer an `owner`).
-The API then issues its own token, a JWT signed with `AUTH_SECRET` that holds the user's GitHub ID, login and role.
-Clients send it as `Authorization: Bearer <token>`. A role change in GitHub applies at the next sign-in.
+Users sign in with a provider (GitHub), which is asked only at sign-in: who the user is and their role.
+The API then issues its own token, a JWT signed with `AUTH_SECRET` that holds the user's ID, login and role.
+Clients send it as `Authorization: Bearer <token>`. A role change at the provider applies at the next sign-in.
 """
 
-import logging
 import os
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
-import httpx
 import jwt
 from fastapi import Depends
 from fastapi.security import OAuth2AuthorizationCodeBearer
 
+from app.auth import github as provider
 from app.database import SessionDep
 from app.enums import Role
 from app.errors import ApiError, ErrorResponse, not_found
 from app.models import Dataset
 from app.schemas.auth import CurrentUser
 
-logger = logging.getLogger(__name__)
-
-GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
-GITHUB_ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token"
-GITHUB_API_URL = "https://api.github.com"
-GITHUB_TIMEOUT = 10  # seconds
-GITHUB_SCOPES = {"read:org": "Read your membership of the Datalakes team"}
-
-TOKEN_URL = "/auth/github/token"
+TOKEN_URL = "/auth/token"
 TOKEN_ALGORITHM = "HS256"
 DEFAULT_TOKEN_TTL = timedelta(hours=12)
 
@@ -68,103 +58,9 @@ def token_ttl() -> timedelta:
   return timedelta(seconds=seconds)
 
 
-def redirect_uris() -> set[str]:
-  """The redirect URIs a sign-in may come back to: `GITHUB_REDIRECT_URIS`, separated by commas. Empty when not set."""
-  return {uri.strip() for uri in os.getenv("GITHUB_REDIRECT_URIS", "").split(",") if uri.strip()}
-
-
-def github_client_id() -> str | None:
-  """The client ID of the GitHub OAuth App, for Swagger's sign-in. `None` when not set."""
-  return os.getenv("GITHUB_CLIENT_ID", "").strip() or None
-
-
-@dataclass(frozen=True)
-class GitHubUser:
-  id: int
-  login: str
-
-
-def github_unavailable(exc: Exception) -> ApiError:
-  logger.exception("GitHub request failed", exc_info=exc)
-  return ApiError(502, "github_unavailable", "GitHub couldn't be reached or gave an unexpected answer. Try again later.")
-
-
-async def exchange_code(code: str, redirect_uri: str) -> str | None:
-  """GitHub's access token for a sign-in code, or `None` if GitHub refuses the code (e.g. expired or used already)."""
-  data = {
-    "client_id": setting("GITHUB_CLIENT_ID"),
-    "client_secret": setting("GITHUB_CLIENT_SECRET"),
-    "code": code,
-    "redirect_uri": redirect_uri,
-  }
-  try:
-    async with httpx.AsyncClient(timeout=GITHUB_TIMEOUT) as client:
-      response = await client.post(GITHUB_ACCESS_TOKEN_URL, data=data, headers={"Accept": "application/json"})
-      response.raise_for_status()
-  except httpx.HTTPError as exc:
-    raise github_unavailable(exc) from exc
-  # GitHub answers a refused code with 200 and an `error` field instead of the token
-  return response.json().get("access_token")
-
-
-async def github_get(token: str, path: str) -> httpx.Response:
-  headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-  try:
-    async with httpx.AsyncClient(base_url=GITHUB_API_URL, timeout=GITHUB_TIMEOUT) as client:
-      return await client.get(path, headers=headers)
-  except httpx.HTTPError as exc:
-    raise github_unavailable(exc) from exc
-
-
-async def fetch_user(token: str) -> GitHubUser:
-  """The GitHub user who signed in."""
-  response = await github_get(token, "/user")
-  try:
-    response.raise_for_status()
-  except httpx.HTTPError as exc:
-    raise github_unavailable(exc) from exc
-  body = response.json()
-  return GitHubUser(id=body["id"], login=body["login"])
-
-
-async def fetch_team_membership(token: str, login: str) -> dict[str, Any] | None:
-  """The user's membership of the Datalakes team (`GITHUB_ORG`/`GITHUB_TEAM_SLUG`), or `None` if they aren't in it."""
-  org, team = setting("GITHUB_ORG"), setting("GITHUB_TEAM_SLUG")
-  response = await github_get(token, f"/orgs/{org}/teams/{team}/memberships/{login}")
-  if response.status_code == 404:
-    return None
-  try:
-    response.raise_for_status()
-  except httpx.HTTPError as exc:
-    raise github_unavailable(exc) from exc
-  return response.json()
-
-
-def team_role(membership: dict[str, Any] | None) -> Role | None:
-  """
-  The role for a team membership: `owner` for a maintainer, `user` for a member, `None` if not in the team.
-  An invitation that hasn't been accepted yet (`state` is `pending`) doesn't count.
-  """
-  if membership is None or membership.get("state") != "active":
-    return None
-  return Role.owner if membership.get("role") == "maintainer" else Role.user
-
-
 async def sign_in(code: str, redirect_uri: str) -> CurrentUser:
-  """The Datalakes user for a GitHub sign-in code."""
-  if redirect_uri not in redirect_uris():
-    raise ApiError(422, "invalid_redirect_uri", f"{redirect_uri} isn't an allowed redirect URI for signing in")
-
-  github_token = await exchange_code(code, redirect_uri)
-  if github_token is None:
-    raise ApiError(401, "github_login_failed", "GitHub didn't accept the sign-in code. It may have expired or been used already: sign in again.")
-
-  github_user = await fetch_user(github_token)
-  role = team_role(await fetch_team_membership(github_token, github_user.login))
-  if role is None:
-    raise ApiError(403, "not_in_team", f"{github_user.login} isn't a member of the Datalakes team on GitHub. Ask an owner to add you.")
-
-  return CurrentUser(id=github_user.id, login=github_user.login, role=role)
+  """The Datalakes user for the code of an OAuth sign-in with the provider."""
+  return await provider.sign_in(code, redirect_uri)
 
 
 # Datalakes tokens
@@ -190,11 +86,11 @@ def decode_token(token: str) -> CurrentUser | None:
 # Dependencies
 
 oauth2_scheme = OAuth2AuthorizationCodeBearer(
-  authorizationUrl=GITHUB_AUTHORIZE_URL,
+  authorizationUrl=provider.AUTHORIZE_URL,
   tokenUrl=TOKEN_URL,
-  scopes=GITHUB_SCOPES,
-  scheme_name="GitHub",
-  description="Sign in with GitHub as a member of the Datalakes team.",
+  scopes=provider.SCOPES,
+  scheme_name=provider.NAME,
+  description=f"Sign in with {provider.NAME} as a member of the Datalakes team.",
   auto_error=False,  # endpoints decide themselves whether a sign-in is needed
 )
 
@@ -225,7 +121,7 @@ UserDep = Annotated[CurrentUser, Depends(current_user)]
 async def current_owner(user: UserDep) -> CurrentUser:
   """The signed-in user, who must be an owner. A user: 403."""
   if user.role != Role.owner:
-    raise ApiError(403, "owner_only", "Only owners (maintainers of the Datalakes team) can do this.")
+    raise ApiError(403, "owner_only", "Only owners can do this.")
   return user
 
 
