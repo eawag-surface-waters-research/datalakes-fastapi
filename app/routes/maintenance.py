@@ -14,7 +14,7 @@ from app.models import Dataset, Job, RegenerateRun, SyncToken, Variable
 from app.routes.sync import VERBS, active_jobs_query, get_data_dataset, job_in_progress_error, link_dataset_error, no_variables_error
 from app.schemas import JobRead
 from app.schemas.jobs import RegenerateFailure, RegenerateRequest, RegenerateRunRead, SkippedDataset
-from app.schemas.maintenance import SyncTokenCreated
+from app.schemas.maintenance import DatasetVersion, SyncTokenCreated
 from app.worker.queue import JOB_LOCK_CLASS, append_log, enqueue
 
 router = APIRouter(prefix="/admin/regenerate", tags=["Maintenance"], dependencies=REQUIRE_OWNER, responses=OWNER_RESPONSES)
@@ -289,6 +289,35 @@ async def clean_up(session: SessionDep):
   **Access:** owner.
   """
   return await enqueue(session, JobType.cleanup)
+
+
+@datasets_router.post(
+  "/{dataset_id}/bump-version",
+  response_model=DatasetVersion,
+  summary="Increase a dataset's version by hand",
+  dependencies=REQUIRE_EDITOR,
+  responses={
+    **EDITOR_RESPONSES,
+    200: {"description": "The dataset's new version.", "content": {"application/json": {"example": {"dataset_id": 123, "version": 15}}}},
+    404: {"model": ErrorResponse, "description": "The dataset doesn't exist."},
+  },
+)
+async def bump_version(dataset_id: int, session: SessionDep):
+  """
+  Increases the dataset's `version` by one to invalidate its cache.
+
+  **Access:** user (own datasets) or owner.
+  """
+  # Locked, so concurrent requests each increase the version
+  dataset = await session.get(Dataset, dataset_id, with_for_update=True)
+  if dataset is None:
+    raise not_found("Dataset", dataset_id)
+
+  dataset.version += 1
+  session.add(dataset)
+  await session.commit()
+  await session.refresh(dataset)
+  return DatasetVersion(dataset_id=dataset_id, version=dataset.version)
 
 
 @datasets_router.post(

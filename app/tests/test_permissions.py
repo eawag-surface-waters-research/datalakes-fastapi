@@ -91,6 +91,7 @@ EDITOR = [
   ("POST", "/datasets/{id}/rebuild"),
   ("POST", "/datasets/{id}/inspect"),
   ("POST", "/datasets/{id}/sync-token"),
+  ("POST", "/datasets/{id}/bump-version"),
   ("PUT", f"/collections/{MISSING}/datasets/{{id}}"),
   ("DELETE", f"/collections/{MISSING}/datasets/{{id}}"),
 ]

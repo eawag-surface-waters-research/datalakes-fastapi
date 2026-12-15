@@ -120,7 +120,7 @@ Nothing implemented yet. To be discussed/brainstormed.
 | POST   | `/admin/regenerate`                   |        |       |   ✓   |            |                                              |
 | GET    | `/admin/regenerate/{run_id}`          |        |       |   ✓   |            |                                              |
 | POST   | `/admin/regenerate/{run_id}/stop`     |        |       |   ✓   |            |                                              |
-| POST   | `/datasets/{dataset_id}/bump-version` |        |  own  |   ✓   |            | Not implemented yet                          |
+| POST   | `/datasets/{dataset_id}/bump-version` |        |  own  |   ✓   |            |                                              |
 | POST   | `/datasets/{dataset_id}/sync-token`   |        |  own  |   ✓   |            | Creates or replaces the dataset's sync token |
 
 ## Sign-in

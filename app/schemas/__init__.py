@@ -7,7 +7,7 @@ from app.schemas.files import FileBase, FileRead
 from app.schemas.inspect import InspectRequest
 from app.schemas.issues import IssueBase
 from app.schemas.jobs import JobBase, JobRead, RegenerateRunBase
-from app.schemas.maintenance import CatalogueVersionBase, SyncTokenBase, SyncTokenCreated
+from app.schemas.maintenance import CatalogueVersionBase, DatasetVersion, SyncTokenBase, SyncTokenCreated
 from app.schemas.sites import SiteBase, SiteCreate, SiteRead, SiteUpdate
 from app.schemas.sources import SourceBase, SourceEntry, SourceRead, SourceTestResult, SourceType, SourceTypeOption
 from app.schemas.variables import VariableBase, VariableCreate, VariableRead, VariableUpdate
@@ -47,6 +47,7 @@ __all__ = [
   "DatasetStatusUpdate",
   "DatasetSummary",
   "DatasetUpdate",
+  "DatasetVersion",
   "ExportBase",
   "FileBase",
   "FileRead",
