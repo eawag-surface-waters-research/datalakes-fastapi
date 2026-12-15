@@ -54,7 +54,9 @@ info:
 
     ### Access
 
-    Each operation's description says who will be allowed to call it afterwards:
+    Reading is public. Everything else needs a sign-in: `POST /auth/token` exchanges the code of a GitHub sign-in for a Datalakes token, valid for 12 hours, which is sent as `Authorization: Bearer <token>`. Swagger's **Authorize** button does this by itself. An external caller that only syncs a dataset uses the dataset's sync token instead (`POST /datasets/{dataset_id}/sync-token`).
+
+    Each operation's description says who may call it. Without a token the answer is 401, and with a token that doesn't allow it 403:
 
     | Role | Who | Can |
     |---|---|---|
@@ -102,6 +104,9 @@ tags:
   # Maintenance
   - name: Maintenance
     description: Increase a dataset's version to clear its cache, rebuild datasets, and manage the sync tokens that external callers use. Owners only.
+  # Authentication
+  - name: Authentication
+    description: Sign in, and see who is signed in.
 
 paths:
   # ---------------------------------------------------------------------------
@@ -111,6 +116,9 @@ paths:
     get:
       tags: [Datasets]
       operationId: listDatasets
+      security:
+        - {}
+        - signIn: []
       summary: List datasets
       description: |
         Lists published datasets, each with a summary of the parameters it measures.
@@ -250,11 +258,15 @@ paths:
                         link: https://creativecommons.org/licenses/by/4.0/
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "422":
           $ref: "#/components/responses/ValidationError"
     post:
       tags: [Datasets]
       operationId: createDataset
+      security:
+        - signIn: []
       summary: Create a dataset
       description: |
         Creates a dataset. New datasets are always drafts, so they can be set up before they're listed. An owner publishes them with `PUT /datasets/{dataset_id}/status`.
@@ -315,6 +327,8 @@ paths:
                   $ref: "#/components/examples/DraftDataset"
                 link:
                   $ref: "#/components/examples/LinkDataset"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "409":
           description: A dataset with the given `id` already exists.
           content:
@@ -379,6 +393,8 @@ paths:
     patch:
       tags: [Datasets]
       operationId: updateDataset
+      security:
+        - signIn: []
       summary: Update a dataset
       description: |
         Only the fields sent are changed, and the others stay as they are. `null` clears a field. Every change increases `version`.
@@ -443,6 +459,10 @@ paths:
                     variables: []
                     collections: []
                     source: null
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "422":
@@ -450,6 +470,8 @@ paths:
     delete:
       tags: [Datasets]
       operationId: deleteDataset
+      security:
+        - signIn: []
       summary: Delete a dataset
       description: |
         Deletes the dataset and everything that belongs to it: variables, issues, source, file index, jobs and collection memberships. Derived data (raw files, Zarr stores, exports, cache) is removed in the background, by a `dataset_cleanup` job.
@@ -460,6 +482,10 @@ paths:
       responses:
         "204":
           description: The dataset was deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -471,6 +497,8 @@ paths:
     put:
       tags: [Datasets]
       operationId: setDatasetStatus
+      security:
+        - signIn: []
       summary: Publish or unpublish a dataset
       description: |
         Sets the dataset's status: `published` lists it in `GET /datasets`, `draft` leaves it out of lists again. Setting the status it already has changes nothing. Otherwise `version` increases.
@@ -500,6 +528,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DatasetDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "422":
@@ -511,6 +543,8 @@ paths:
     put:
       tags: [Datasets]
       operationId: setDatasetCreator
+      security:
+        - signIn: []
       summary: Change a dataset's creator
       description: |
         Hands the dataset to another user, e.g. when its creator leaves: the new creator can modify it, and the old one no longer can. `null` leaves the dataset to owners only, like the datasets migrated from the old system. Increases `version`, unless the creator stays the same.
@@ -535,6 +569,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DatasetDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "422":
@@ -628,6 +666,8 @@ paths:
     put:
       tags: [Variables]
       operationId: setVariables
+      security:
+        - signIn: []
       summary: Set all of a dataset's variables
       description: |
         Sets all of the dataset's variables at once, e.g. from the suggestions of inspect (`POST /datasets/{dataset_id}/inspect`) after review.
@@ -695,6 +735,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/VariableList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -744,6 +788,8 @@ paths:
     post:
       tags: [Variables]
       operationId: createVariable
+      security:
+        - signIn: []
       summary: Add a variable
       description: |
         Adds a variable to a dataset. Increases the dataset's `version`. To set all variables at once, use `PUT /datasets/{dataset_id}/variables`.
@@ -810,6 +856,10 @@ paths:
               examples:
                 temperature:
                   $ref: "#/components/examples/TemperatureVariable"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -869,6 +919,8 @@ paths:
     patch:
       tags: [Variables]
       operationId: updateVariable
+      security:
+        - signIn: []
       summary: Update a variable
       description: |
         Only the fields sent are changed, and `null` clears a field. `key`, `source_name`, `role`, `parameter_id` and `dimensions` can't be `null`. Increases the dataset's `version` if anything changed.
@@ -901,6 +953,10 @@ paths:
               examples:
                 temperature:
                   $ref: "#/components/examples/TemperatureVariable"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: The dataset or the variable doesn't exist.
           content:
@@ -957,6 +1013,8 @@ paths:
     delete:
       tags: [Variables]
       operationId: deleteVariable
+      security:
+        - signIn: []
       summary: Remove a variable
       description: |
         Removes a variable. Increases the dataset's `version`. The issues about the variable are removed with it.
@@ -969,6 +1027,10 @@ paths:
       responses:
         "204":
           description: The variable was removed.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: The dataset or the variable doesn't exist.
           content:
@@ -1050,6 +1112,8 @@ paths:
     post:
       tags: [Sites]
       operationId: createSite
+      security:
+        - signIn: []
       summary: Create a site
       description: |
         Creates a site. The ID is always assigned automatically: an `id` in the body is ignored.
@@ -1088,6 +1152,8 @@ paths:
                   coordinates: [6.8893, 46.3489]
                 properties:
                   catchment_area_km2: 5244
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "422":
           $ref: "#/components/responses/ValidationError"
 
@@ -1117,6 +1183,8 @@ paths:
     patch:
       tags: [Sites]
       operationId: updateSite
+      security:
+        - signIn: []
       summary: Update a site
       description: |
         Only the fields sent are changed. `properties` is replaced as a whole. Increases the `version` of the site's datasets, since their metadata includes the site.
@@ -1143,6 +1211,10 @@ paths:
               examples:
                 lake:
                   $ref: "#/components/examples/LakeSite"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "422":
@@ -1150,6 +1222,8 @@ paths:
     delete:
       tags: [Sites]
       operationId: deleteSite
+      security:
+        - signIn: []
       summary: Delete a site
       description: |
         Deletes a site that no dataset or collection refers to.
@@ -1158,6 +1232,10 @@ paths:
       responses:
         "204":
           description: The site was deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -1231,6 +1309,8 @@ paths:
     post:
       tags: [Collections]
       operationId: createCollection
+      security:
+        - signIn: []
       summary: Create a collection
       description: |
         Creates a collection. Collections are one level deep: a collection can't contain other collections.
@@ -1276,6 +1356,10 @@ paths:
                   in_operation_since: 2019
                 dataset_count: 0
                 datasets: []
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "422":
           $ref: "#/components/responses/ValidationError"
 
@@ -1307,6 +1391,8 @@ paths:
     patch:
       tags: [Collections]
       operationId: updateCollection
+      security:
+        - signIn: []
       summary: Update a collection
       description: |
         Only the fields sent are changed. `properties` is replaced as a whole. Increases the `version` of the collection's datasets, since their metadata includes the collection.
@@ -1354,6 +1440,10 @@ paths:
                     feature_type: timeSeries
                     time_start: "2019-02-28T00:00:00Z"
                     time_end: "2024-10-30T00:00:00Z"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "422":
@@ -1361,6 +1451,8 @@ paths:
     delete:
       tags: [Collections]
       operationId: deleteCollection
+      security:
+        - signIn: []
       summary: Delete a collection
       description: |
         Deletes a collection. Its datasets are not deleted but stop belonging to it.
@@ -1369,6 +1461,10 @@ paths:
       responses:
         "204":
           description: The collection was deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -1379,6 +1475,8 @@ paths:
     put:
       tags: [Collections]
       operationId: addDatasetToCollection
+      security:
+        - signIn: []
       summary: Add a dataset to a collection
       description: |
         Adds a dataset to a collection. Adding a dataset that's already in the collection does nothing, so the request can be repeated safely. A dataset can be in several collections. Drafts and link datasets can be added too. Increases the dataset's `version`, since its metadata includes its collections.
@@ -1387,11 +1485,17 @@ paths:
       responses:
         "204":
           description: The dataset is in the collection.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
       tags: [Collections]
       operationId: removeDatasetFromCollection
+      security:
+        - signIn: []
       summary: Remove a dataset from a collection
       description: |
         Removes a dataset from a collection. The dataset itself is not deleted. Removing a dataset that isn't in the collection does nothing. Increases the dataset's `version`, since its metadata includes its collections.
@@ -1400,6 +1504,10 @@ paths:
       responses:
         "204":
           description: The dataset is not in the collection.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -1518,6 +1626,8 @@ paths:
     post:
       tags: [Issues]
       operationId: createIssue
+      security:
+        - signIn: []
       summary: Report an issue
       description: |
         Reports something that affected a dataset's data during a period. Increases the dataset's `version`.
@@ -1582,6 +1692,10 @@ paths:
                   $ref: "#/components/examples/StormIssue"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "422":
@@ -1613,6 +1727,8 @@ paths:
     patch:
       tags: [Issues]
       operationId: updateIssue
+      security:
+        - signIn: []
       summary: Update an issue
       description: |
         Only the fields sent are changed, e.g. `end` and `state` once a fault is fixed. Increases the dataset's `version`.
@@ -1639,6 +1755,10 @@ paths:
                   $ref: "#/components/examples/DepthLimitedIssue"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "422":
@@ -1646,6 +1766,8 @@ paths:
     delete:
       tags: [Issues]
       operationId: deleteIssue
+      security:
+        - signIn: []
       summary: Delete an issue
       description: |
         Deletes an issue, e.g. one reported by mistake. Increases the dataset's `version`. To close a problem, set its `state` to `resolved` instead.
@@ -1654,6 +1776,10 @@ paths:
       responses:
         "204":
           description: The issue was deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -1750,6 +1876,8 @@ paths:
     post:
       tags: [Vocabularies]
       operationId: createVocabularyEntry
+      security:
+        - signIn: []
       summary: Add an entry to a vocabulary
       description: |
         Adds an entry to a vocabulary. The body depends on the vocabulary, e.g. a parameter or a person.
@@ -1779,6 +1907,8 @@ paths:
               example:
                 name: reservoir
                 description: An artificial lake behind a dam.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -1813,6 +1943,8 @@ paths:
     patch:
       tags: [Vocabularies]
       operationId: updateVocabularyEntry
+      security:
+        - signIn: []
       summary: Update a vocabulary entry
       description: |
         Only the fields sent are changed. Fields the entry doesn't have are rejected. A site type's `name` can't be changed, because sites refer to it. Increases the `version` of the datasets whose metadata includes the entry: through their contact person, organisation, license, or a variable's parameter.
@@ -1845,6 +1977,10 @@ paths:
               example:
                 name: lake
                 description: A natural or artificial lake.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -1923,6 +2059,8 @@ paths:
     post:
       tags: [Sources]
       operationId: testSource
+      security:
+        - signIn: []
       summary: Test a source without saving it
       description: |
         Tries to list a source anonymously and returns the first files it finds.
@@ -2004,6 +2142,8 @@ paths:
                       code: source_not_found
                     files: []
                     truncated: false
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "422":
           $ref: "#/components/responses/SourceValidationError"
 
@@ -2053,6 +2193,8 @@ paths:
     put:
       tags: [Sources]
       operationId: setSource
+      security:
+        - signIn: []
       summary: Set or replace a dataset's source
       description: |
         Sets the dataset's source, replacing the current one. A dataset has one source. Nothing is downloaded yet: start a fetch for that.
@@ -2097,6 +2239,10 @@ paths:
               examples:
                 switchdrive:
                   $ref: "#/components/examples/SwitchdriveSource"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -2130,6 +2276,8 @@ paths:
     delete:
       tags: [Sources]
       operationId: deleteSource
+      security:
+        - signIn: []
       summary: Remove a dataset's source
       description: |
         Removes the source. The files already synced and the data built from them are kept, and the dataset just stops syncing. Increases the dataset's `version`.
@@ -2138,6 +2286,10 @@ paths:
       responses:
         "204":
           description: The source was removed.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -2152,6 +2304,8 @@ paths:
     post:
       tags: [Sync]
       operationId: inspectFile
+      security:
+        - signIn: []
       summary: Suggest variables from a sample file
       description: |
         Reads one file from the dataset's archive and suggests the dataset's variables and feature type, in the response. Only the file's metadata and a small sample of its values are read. Fetch the dataset first, so that the file is in the archive, and pick it from `GET /datasets/{dataset_id}/files`. Without a `file` (or without a body), the first file of that list is inspected, and 422 `no_files` is returned if there is none.
@@ -2182,6 +2336,10 @@ paths:
               examples:
                 thermistor_chain:
                   $ref: "#/components/examples/InspectedFile"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -2229,6 +2387,8 @@ paths:
     post:
       tags: [Sync]
       operationId: fetchDataset
+      security:
+        - signIn: []
       summary: Fetch a dataset's files from its source
       description: |
         Queues a `fetch` job and returns it. The worker then:
@@ -2245,6 +2405,10 @@ paths:
       responses:
         "202":
           $ref: "#/components/responses/JobAccepted"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -2273,6 +2437,9 @@ paths:
     post:
       tags: [Sync]
       operationId: syncDataset
+      security:
+        - signIn: []
+        - syncToken: []
       summary: Update a dataset from its source
       description: |
         Queues a `sync` job and returns it. It is a fetch (`POST /datasets/{dataset_id}/fetch`) followed by processing. The worker:
@@ -2298,6 +2465,10 @@ paths:
       responses:
         "202":
           $ref: "#/components/responses/JobAccepted"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -2331,6 +2502,8 @@ paths:
     post:
       tags: [Sync]
       operationId: rebuildDataset
+      security:
+        - signIn: []
       summary: Rebuild a dataset's data from its archived files
       description: |
         Queues a `rebuild` job that throws away the dataset's Zarr stores and builds it again from scratch, from all the files in the archive. Use it to build a new dataset's data once its variables exist, and when something is corrupted or went wrong in an unexpected way. A normal sync only processes new and changed files. To fetch the files again first, call `POST /datasets/{dataset_id}/fetch`.
@@ -2349,6 +2522,10 @@ paths:
       responses:
         "202":
           $ref: "#/components/responses/JobAccepted"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -2380,6 +2557,8 @@ paths:
     get:
       tags: [Jobs]
       operationId: listDatasetJobs
+      security:
+        - signIn: []
       summary: List a dataset's jobs
       description: |
         Lists the jobs of one dataset, newest first: what was synced or rebuilt, and what failed.
@@ -2407,6 +2586,10 @@ paths:
                   created_at: "2024-10-30T10:20:00Z"
                   started_at: null
                   finished_at: null
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "422":
@@ -2416,6 +2599,8 @@ paths:
     get:
       tags: [Jobs]
       operationId: listJobs
+      security:
+        - signIn: []
       summary: List all jobs
       description: |
         Lists the jobs of all datasets, newest first, e.g. to see what's queued or what failed overnight.
@@ -2457,6 +2642,10 @@ paths:
                   created_at: "2024-10-30T00:00:02Z"
                   started_at: "2024-10-30T00:00:03Z"
                   finished_at: "2024-10-30T00:05:31Z"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "422":
           $ref: "#/components/responses/ValidationError"
 
@@ -2464,6 +2653,8 @@ paths:
     post:
       tags: [Jobs]
       operationId: clearJobQueue
+      security:
+        - signIn: []
       summary: Clear the job queue
       description: |
         Cancels every queued job, so no worker picks them up. Running jobs are left alone: cancel them one by one with `POST /jobs/{job_id}/cancel`.
@@ -2490,6 +2681,10 @@ paths:
                   created_at: "2024-10-30T10:20:00Z"
                   started_at: null
                   finished_at: "2024-10-30T10:21:05Z"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /jobs/{job_id}:
     parameters:
@@ -2523,6 +2718,8 @@ paths:
     post:
       tags: [Jobs]
       operationId: cancelJob
+      security:
+        - signIn: []
       summary: Cancel a job
       description: |
         Cancels a queued or running job. A queued job is cancelled at once. A running job stops at the next safe point, so its status can stay `running` for a moment. Work already done is kept: files already copied stay in the archive.
@@ -2547,6 +2744,10 @@ paths:
                 created_at: "2024-10-30T10:20:00Z"
                 started_at: null
                 finished_at: "2024-10-30T10:21:05Z"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -3291,6 +3492,8 @@ paths:
     post:
       tags: [Maintenance]
       operationId: cleanUp
+      security:
+        - signIn: []
       summary: Delete old jobs and expired exports
       description: |
         Queues a `cleanup` job, which deletes what's no longer needed. For a scheduler to call regularly.
@@ -3320,11 +3523,17 @@ paths:
                 created_at: "2024-11-02T12:00:00Z"
                 started_at: null
                 finished_at: null
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /admin/regenerate:
     post:
       tags: [Maintenance]
       operationId: startRegenerate
+      security:
+        - signIn: []
       summary: Rebuild many datasets
       description: |
         Starts a run that rebuilds the data of many datasets from their archived files, e.g. after the Zarr layout changes. Each dataset gets a `rebuild` job in the normal queue, all of them at once. Each rebuild is strict, as described under `POST /datasets/{dataset_id}/rebuild`.
@@ -3377,6 +3586,10 @@ paths:
                     detail: Dataset 301 already has a job running (job 6102)
                 created_at: "2024-11-02T20:00:00Z"
                 finished_at: null
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
           description: A run is already going.
           content:
@@ -3395,6 +3608,8 @@ paths:
     get:
       tags: [Maintenance]
       operationId: getRegenerateRun
+      security:
+        - signIn: []
       summary: Get a regenerate run's progress
       description: |
         Returns how many datasets a run has rebuilt, how many failed, were cancelled or remain, with the error of each failure and the datasets that were skipped. All of it except `skipped` comes from the run's `rebuild` jobs, so cancelling one of them through `/jobs` counts as well.
@@ -3437,6 +3652,10 @@ paths:
                     detail: Dataset 301 already has a job running (job 6102)
                 created_at: "2024-11-02T20:00:00Z"
                 finished_at: "2024-11-03T01:42:10Z"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -3446,6 +3665,8 @@ paths:
     post:
       tags: [Maintenance]
       operationId: stopRegenerateRun
+      security:
+        - signIn: []
       summary: Stop a regenerate run
       description: |
         Cancels the run's queued jobs. The running ones are left to finish: cancel them one by one with `POST /jobs/{job_id}/cancel`. Once they have ended, the run is `stopped`. To resume it, start a run with the datasets that remain.
@@ -3474,6 +3695,10 @@ paths:
                 skipped: []
                 created_at: "2024-11-02T20:00:00Z"
                 finished_at: null
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -3483,6 +3708,8 @@ paths:
     post:
       tags: [Maintenance]
       operationId: bumpDatasetVersion
+      security:
+        - signIn: []
       summary: Increase a dataset's version by hand
       description: |
         Increases the dataset's `version` by one. Cached responses are keyed by version, so the next request for this dataset is computed afresh and the `ETag` changes.
@@ -3498,6 +3725,10 @@ paths:
               example:
                 dataset_id: 123
                 version: 15
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -3507,6 +3738,8 @@ paths:
     post:
       tags: [Maintenance]
       operationId: createSyncToken
+      security:
+        - signIn: []
       summary: Create or rotate a dataset's sync token
       description: |
         Creates a token that lets an external caller, such as a processing pipeline, trigger syncs of this one dataset (`POST /datasets/{dataset_id}/sync`) and nothing else. Creating a new token replaces the old one, which stops working at once.
@@ -3525,6 +3758,10 @@ paths:
                 dataset_id: 123
                 token: dl_sync_123_q8Jf2LmX0vR7tYc4WnB9sKe1
                 created_at: "2024-11-02T10:00:00Z"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "422":
@@ -3537,7 +3774,118 @@ paths:
                 detail: Dataset 2 is a link dataset and can't be synced
                 code: link_dataset
 
+  # ---------------------------------------------------------------------------
+  # Authentication
+  # ---------------------------------------------------------------------------
+  /auth/token:
+    post:
+      tags: [Authentication]
+      operationId: signIn
+      summary: Sign in
+      description: |
+        Exchanges the code of a sign-in for a Datalakes token. Swagger's **Authorize** button calls this endpoint by itself.
+
+        The sign-in provider is asked who signed in and whether they're a `user` or an `owner`. Someone who isn't in the team gets no token. A change of role applies only at the next sign-in.
+
+        The body is a form, as OAuth clients send it.
+
+        **Access:** public.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [code, redirect_uri]
+              properties:
+                code:
+                  type: string
+                  description: The code the sign-in provider sent back to the redirect URI after the sign-in.
+                redirect_uri:
+                  type: string
+                  description: The redirect URI the sign-in was started with.
+                  examples: [https://www.datalakes-eawag.ch/github]
+      responses:
+        "200":
+          description: The Datalakes token and who it was issued to.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Token"
+        "401":
+          description: The sign-in provider didn't accept the code, e.g. because it expired or was used already.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                detail: "GitHub didn't accept the sign-in code. It may have expired or been used already: sign in again."
+                code: login_failed
+        "403":
+          description: The user isn't a member of the Datalakes team.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                detail: octocat isn't a member of the Datalakes team on GitHub. Ask an owner to add you.
+                code: not_in_team
+        "422":
+          description: The redirect URI isn't allowed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                detail: https://example.org/callback isn't an allowed redirect URI for signing in
+                code: invalid_redirect_uri
+        "502":
+          description: The sign-in provider couldn't be reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                detail: GitHub couldn't be reached or gave an unexpected answer. Try again later.
+                code: provider_unavailable
+
+  /auth/me:
+    get:
+      tags: [Authentication]
+      operationId: getSignedInUser
+      security:
+        - signIn: []
+      summary: Get the signed-in user
+      description: |
+        The signed-in user and their role, from the token.
+
+        **Access:** user or owner.
+      responses:
+        "200":
+          description: The signed-in user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
 components:
+  securitySchemes:
+    signIn:
+      type: oauth2
+      description: Sign in with GitHub as a member of the Datalakes team. The API answers with its own token, valid for 12 hours.
+      flows:
+        authorizationCode:
+          authorizationUrl: https://github.com/login/oauth/authorize
+          tokenUrl: /auth/token
+          scopes:
+            read:org: Read your membership of the Datalakes team
+    syncToken:
+      type: http
+      scheme: bearer
+      description: A dataset's sync token (`dl_sync_…`), from `POST /datasets/{dataset_id}/sync-token`. Only for syncing that dataset.
+
   schemas:
     Error:
       type: object
@@ -5699,6 +6047,41 @@ components:
           type: string
           format: date-time
 
+    User:
+      type: object
+      description: A signed-in member of the Datalakes team.
+      required: [id, login, role]
+      properties:
+        id:
+          type: integer
+          description: The user's ID at the sign-in provider. Datasets store it in `created_by`.
+          examples: [583231]
+        login:
+          type: string
+          description: The user name at the sign-in provider.
+          examples: [octocat]
+        role:
+          type: string
+          enum: [user, owner]
+          description: What the user may do.
+
+    Token:
+      type: object
+      required: [access_token, token_type, expires_in, user]
+      properties:
+        access_token:
+          type: string
+          description: "The Datalakes token. Send it as `Authorization: Bearer <token>`."
+        token_type:
+          type: string
+          enum: [bearer]
+        expires_in:
+          type: integer
+          description: Seconds until the token expires. Sign in again afterwards.
+          examples: [43200]
+        user:
+          $ref: "#/components/schemas/User"
+
   parameters:
     start:
       name: start
@@ -5946,6 +6329,50 @@ components:
       example: HIT
 
   responses:
+    Unauthorized:
+      description: Not signed in, or the token is invalid or has expired.
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+          example: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            not_authenticated:
+              summary: No token
+              value:
+                detail: Sign in to use this endpoint.
+                code: not_authenticated
+            invalid_token:
+              summary: An invalid or expired token
+              value:
+                detail: The token is invalid or has expired. Sign in again.
+                code: invalid_token
+    Forbidden:
+      description: Signed in, but not allowed to do this.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            owner_only:
+              summary: Only owners may do this
+              value:
+                detail: Only owners can do this.
+                code: owner_only
+            not_dataset_creator:
+              summary: Someone else's dataset
+              value:
+                detail: Only the creator of dataset 123 and owners can modify it.
+                code: not_dataset_creator
+            invalid_sync_token:
+              summary: The sync token of another dataset
+              value:
+                detail: The token isn't the sync token of dataset 123.
+                code: invalid_sync_token
     BadRequest:
       description: The request makes no sense, e.g. `start` is after `end`.
       content:

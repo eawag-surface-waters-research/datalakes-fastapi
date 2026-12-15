@@ -1,9 +1,3 @@
-"""
-Who may call which endpoint, as in `docs/access-rules.md`. The endpoints themselves are tested elsewhere, signed in as an owner.
-
-The role is checked before anything else, so these requests use IDs that don't exist and leave out the body where they can.
-"""
-
 import pytest
 
 from app.enums import JobType, Role

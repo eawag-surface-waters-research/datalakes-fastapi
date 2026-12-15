@@ -4,22 +4,24 @@
 
 Sign-in is with GitHub.
 
-| Role       | Who                                                                            | Can                                                                                             |
-| ---------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| Public     | Anyone without signing in, including people who sign in but aren't in the team | Read everything readable                                                                        |
-| User       | A member of the Datalakes GitHub team                                          | Everything public, plus create datasets, sites and collections and modify the ones they created |
-| Owner      | A maintainer of the Datalakes GitHub team                                      | Everything a user can, on all datasets, sites and collections, plus the maintenance endpoints   |
-| Sync token | Airflow, one token per dataset                                                 | Trigger a sync of that one dataset                                                              |
+| Role       | Who                                                                            | Can                                                                                                                   |
+| ---------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| Public     | Anyone without signing in, including people who sign in but aren't in the team | Read everything readable                                                                                              |
+| User       | A member of the Datalakes GitHub team                                          | Everything public, plus create draft datasets and modify the ones they created, and add sites and vocabulary entries  |
+| Owner      | A maintainer of the Datalakes GitHub team                                      | Everything a user can, on all datasets, plus publishing datasets, editing shared entries, collections and maintenance |
+| Sync token | Airflow, one token per dataset                                                 | Trigger a sync of that one dataset                                                                                    |
 
 ## Datasets
 
-| Method | Path                     | Public | User  | Owner | Sync token | Notes                                                                                       |
-| ------ | ------------------------ | :----: | :---: | :---: | :--------: | ------------------------------------------------------------------------------------------- |
-| GET    | `/datasets`              |   ✓    |   ✓   |   ✓   |            | Listing drafts (`status=draft`): owners see all, users see their own, public is not allowed |
-| POST   | `/datasets`              |        |   ✓   |   ✓   |            | Whoever creates the dataset becomes its creator                                             |
-| GET    | `/datasets/{dataset_id}` |   ✓    |   ✓   |   ✓   |            | Drafts too.                                                                                 |
-| PATCH  | `/datasets/{dataset_id}` |        |  own  |   ✓   |            |                                                                                             |
-| DELETE | `/datasets/{dataset_id}` |        |  own  |   ✓   |            |                                                                                             |
+| Method | Path                             | Public | User  | Owner | Sync token | Notes                                                                                       |
+| ------ | -------------------------------- | :----: | :---: | :---: | :--------: | ------------------------------------------------------------------------------------------- |
+| GET    | `/datasets`                      |   ✓    |   ✓   |   ✓   |            | Listing drafts (`status=draft`): owners see all, users see their own, public is not allowed |
+| POST   | `/datasets`                      |        |   ✓   |   ✓   |            | Whoever creates the dataset becomes its creator. New datasets are always drafts             |
+| GET    | `/datasets/{dataset_id}`         |   ✓    |   ✓   |   ✓   |            | Drafts too.                                                                                 |
+| PATCH  | `/datasets/{dataset_id}`         |        |  own  |   ✓   |            | Can't change the status or the creator: see the two endpoints below                         |
+| DELETE | `/datasets/{dataset_id}`         |        |  own  |   ✓   |            |                                                                                             |
+| PUT    | `/datasets/{dataset_id}/status`  |        |       |   ✓   |            | Publish or unpublish: `{"status": "published"}` or `{"status": "draft"}`                    |
+| PUT    | `/datasets/{dataset_id}/creator` |        |       |   ✓   |            | Hand the dataset to another user: `{"created_by": <GitHub user id>}`                        |
 
 ## Variables
 
@@ -33,25 +35,25 @@ Sign-in is with GitHub.
 
 ## Sites
 
-| Method | Path               | Public | User  | Owner | Sync token | Notes |
-| ------ | ------------------ | :----: | :---: | :---: | :--------: | ----- |
-| GET    | `/sites`           |   ✓    |   ✓   |   ✓   |            |       |
-| POST   | `/sites`           |        |   ✓   |   ✓   |            |       |
-| GET    | `/sites/{site_id}` |   ✓    |   ✓   |   ✓   |            |       |
-| PATCH  | `/sites/{site_id}` |        |  own  |   ✓   |            |       |
-| DELETE | `/sites/{site_id}` |        |  own  |   ✓   |            |       |
+| Method | Path               | Public | User  | Owner | Sync token | Notes                                   |
+| ------ | ------------------ | :----: | :---: | :---: | :--------: | --------------------------------------- |
+| GET    | `/sites`           |   ✓    |   ✓   |   ✓   |            |                                         |
+| POST   | `/sites`           |        |   ✓   |   ✓   |            | A new dataset may need a new site       |
+| GET    | `/sites/{site_id}` |   ✓    |   ✓   |   ✓   |            |                                         |
+| PATCH  | `/sites/{site_id}` |        |       |   ✓   |            | Other datasets may already use the site |
+| DELETE | `/sites/{site_id}` |        |       |   ✓   |            | Other datasets may already use the site |
 
 ## Collections
 
-| Method | Path                                                 | Public | User  | Owner | Sync token | Notes                         |
-| ------ | ---------------------------------------------------- | :----: | :---: | :---: | :--------: | ----------------------------- |
-| GET    | `/collections`                                       |   ✓    |   ✓   |   ✓   |            |                               |
-| POST   | `/collections`                                       |        |   ✓   |   ✓   |            |                               |
-| GET    | `/collections/{collection_id}`                       |   ✓    |   ✓   |   ✓   |            |                               |
-| PATCH  | `/collections/{collection_id}`                       |        |  own  |   ✓   |            |                               |
-| DELETE | `/collections/{collection_id}`                       |        |  own  |   ✓   |            |                               |
-| PUT    | `/collections/{collection_id}/datasets/{dataset_id}` |        |  own  |   ✓   |            | Own: any dataset can be added |
-| DELETE | `/collections/{collection_id}/datasets/{dataset_id}` |        |  own  |   ✓   |            |                               |
+| Method | Path                                                 | Public | User  | Owner | Sync token | Notes                               |
+| ------ | ---------------------------------------------------- | :----: | :---: | :---: | :--------: | ----------------------------------- |
+| GET    | `/collections`                                       |   ✓    |   ✓   |   ✓   |            |                                     |
+| POST   | `/collections`                                       |        |       |   ✓   |            |                                     |
+| GET    | `/collections/{collection_id}`                       |   ✓    |   ✓   |   ✓   |            |                                     |
+| PATCH  | `/collections/{collection_id}`                       |        |       |   ✓   |            |                                     |
+| DELETE | `/collections/{collection_id}`                       |        |       |   ✓   |            |                                     |
+| PUT    | `/collections/{collection_id}/datasets/{dataset_id}` |        |  own  |   ✓   |            | Own: the dataset, in any collection |
+| DELETE | `/collections/{collection_id}/datasets/{dataset_id}` |        |  own  |   ✓   |            | Own: the dataset, in any collection |
 
 ## Issues
 
@@ -64,7 +66,7 @@ Nothing implemented yet. To be discussed/brainstormed.
 | GET    | `/vocabularies`                              |   ✓    |   ✓   |   ✓   |            |                                                  |
 | GET    | `/vocabularies/{vocabulary_name}`            |   ✓    |   ✓   |   ✓   |            |                                                  |
 | POST   | `/vocabularies/{vocabulary_name}`            |        |   ✓   |   ✓   |            | A new dataset may need a new parameter or person |
-| PATCH  | `/vocabularies/{vocabulary_name}/{entry_id}` |        |       |   ✓   |            |                                                  |
+| PATCH  | `/vocabularies/{vocabulary_name}/{entry_id}` |        |       |   ✓   |            | Other datasets may already use the entry         |
 
 ## Sources
 
@@ -84,7 +86,7 @@ Nothing implemented yet. To be discussed/brainstormed.
 | POST   | `/datasets/{dataset_id}/fetch`   |        |  own  |   ✓   |            |                                                                                         |
 | POST   | `/datasets/{dataset_id}/sync`    |        |  own  |   ✓   |     ✓      | Only that dataset's sync token                                                          |
 | POST   | `/datasets/{dataset_id}/rebuild` |        |  own  |   ✓   |            |                                                                                         |
-| GET    | `/datasets/{dataset_id}/jobs`    |   ✓    |   ✓   |   ✓   |            |                                                                                         |
+| GET    | `/datasets/{dataset_id}/jobs`    |        |       |   ✓   |            |                                                                                         |
 | GET    | `/jobs`                          |        |       |   ✓   |            |                                                                                         |
 | POST   | `/jobs/clear-queue`              |        |       |   ✓   |            |                                                                                         |
 | GET    | `/jobs/{job_id}`                 |   ✓    |   ✓   |   ✓   |            |                                                                                         |
@@ -123,16 +125,7 @@ Nothing implemented yet. To be discussed/brainstormed.
 
 ## Sign-in
 
-To be implemented in this step.
-
-| Method | Path                 | Public | User  | Owner | Sync token | Notes                                                                                   |
-| ------ | -------------------- | :----: | :---: | :---: | :--------: | --------------------------------------------------------------------------------------- |
-| POST   | `/auth/github/token` |   ✓    |   ✓   |   ✓   |            | Exchanges the GitHub sign-in for a Datalakes token. People not in the team get no token |
-| GET    | `/auth/me`           |        |   ✓   |   ✓   |            | The signed-in user and their role                                                       |
-
-## Open questions
-
-1. Drafts can be read by ID by anyone, including their data and files. Only listing them is restricted. Is that enough?
-2. Job details (`/jobs/{job_id}` and `/datasets/{dataset_id}/jobs`) are public, including errors logs. Should they be limited to users and owners?
-3. Users can create the sync token of their own datasets. Should this be owners only?
-4. Users can add any dataset to a collection they created, not only their own datasets. Is that okay?
+| Method | Path          | Public | User  | Owner | Sync token | Notes                                                                                  |
+| ------ | ------------- | :----: | :---: | :---: | :--------: | -------------------------------------------------------------------------------------- |
+| POST   | `/auth/token` |   ✓    |   ✓   |   ✓   |            | Exchanges the code of a sign-in for a Datalakes token. People not in the team get none |
+| GET    | `/auth/me`    |        |   ✓   |   ✓   |            | The signed-in user and their role                                                      |
