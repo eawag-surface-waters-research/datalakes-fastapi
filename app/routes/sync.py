@@ -4,6 +4,7 @@ from fastapi import APIRouter
 from sqlmodel import col, select
 
 from app import inspection, matching
+from app.auth import EDITOR_RESPONSES, REQUIRE_EDITOR
 from app.database import SessionDep
 from app.enums import DatasetKind, JobStatus, JobType
 from app.errors import ApiError, ErrorResponse, not_found
@@ -120,7 +121,9 @@ async def queue_dataset_job(session: SessionDep, dataset_id: int, type: JobType,
   response_model=JobRead,
   status_code=202,
   summary="Fetch a dataset's files from its source",
+  dependencies=REQUIRE_EDITOR,
   responses={
+    **EDITOR_RESPONSES,
     **job_accepted_response(JobType.fetch),
     **NOT_FOUND_RESPONSE,
     **CONFLICT_RESPONSE,
@@ -235,7 +238,9 @@ async def sync_dataset(dataset_id: int, session: SessionDep):
   response_model=JobRead,
   status_code=202,
   summary="Rebuild a dataset's data from its archived files",
+  dependencies=REQUIRE_EDITOR,
   responses={
+    **EDITOR_RESPONSES,
     **job_accepted_response(JobType.rebuild),
     **NOT_FOUND_RESPONSE,
     **CONFLICT_RESPONSE,
@@ -292,7 +297,9 @@ INSPECT_TIMEOUT = 10.0  # seconds reading a file may take
 @router.post(
   "/{dataset_id}/inspect",
   summary="Suggest variables from a sample file",
+  dependencies=REQUIRE_EDITOR,
   responses={
+    **EDITOR_RESPONSES,
     **NOT_FOUND_RESPONSE,
     **CONFLICT_RESPONSE,
     422: {

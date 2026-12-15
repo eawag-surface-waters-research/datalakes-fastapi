@@ -7,7 +7,7 @@ from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 
-from app.auth import OWNER_RESPONSES, REQUIRE_OWNER
+from app.auth import EDITOR_RESPONSES, OWNER_RESPONSES, REQUIRE_EDITOR, REQUIRE_OWNER
 from app.database import SessionDep
 from app.enums import DatasetKind, JobStatus, JobType, RegenerateRunStatus
 from app.errors import ApiError, ErrorResponse, not_found
@@ -305,7 +305,9 @@ def hash_sync_token(token: str) -> str:
   response_model=SyncTokenCreated,
   status_code=201,
   summary="Create or rotate a dataset's sync token",
+  dependencies=REQUIRE_EDITOR,
   responses={
+    **EDITOR_RESPONSES,
     201: {
       "description": "The new token.",
       "content": {

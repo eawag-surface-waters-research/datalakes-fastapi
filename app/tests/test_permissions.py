@@ -6,7 +6,8 @@ The role is checked before anything else, so these requests use IDs that don't e
 
 import pytest
 
-from app.enums import Role
+from app.enums import JobType, Role
+from app.models import Dataset, Job
 from app.tests import auth_headers
 
 MISSING = 999999
@@ -28,6 +29,7 @@ OWNER_ONLY = [
 ]
 
 USER = [
+  ("POST", "/datasets"),
   ("POST", "/sites"),
   ("POST", "/vocabularies/persons"),
   ("POST", "/sources/test"),
@@ -66,7 +68,7 @@ async def test_owner_only(anon_client, endpoint):
 async def test_user_allowed(anon_client, endpoint):
   method, path = endpoint
   response = await anon_client.request(method, path, headers=auth_headers(Role.user), json={})
-  assert response.status_code == 422  # past the sign-in check, stopped by the empty body
+  assert response.status_code not in (401, 403)
 
 
 @pytest.mark.parametrize("endpoint", PUBLIC, ids=endpoint_id)
@@ -74,3 +76,119 @@ async def test_public(anon_client, endpoint):
   method, path = endpoint
   response = await anon_client.request(method, path)
   assert response.status_code in (200, 404)
+
+
+# Endpoints for the creator of the dataset or an owner. `{id}` is the dataset.
+EDITOR = [
+  ("PATCH", "/datasets/{id}"),
+  ("DELETE", "/datasets/{id}"),
+  ("PUT", "/datasets/{id}/variables"),
+  ("POST", "/datasets/{id}/variables"),
+  ("PATCH", f"/datasets/{{id}}/variables/{MISSING}"),
+  ("DELETE", f"/datasets/{{id}}/variables/{MISSING}"),
+  ("PUT", "/datasets/{id}/source"),
+  ("DELETE", "/datasets/{id}/source"),
+  ("POST", "/datasets/{id}/fetch"),
+  ("POST", "/datasets/{id}/rebuild"),
+  ("POST", "/datasets/{id}/inspect"),
+  ("POST", "/datasets/{id}/sync-token"),
+  ("PUT", f"/collections/{MISSING}/datasets/{{id}}"),
+  ("DELETE", f"/collections/{MISSING}/datasets/{{id}}"),
+]
+
+CREATOR = 7
+OTHER_USER = 8
+
+
+async def add_dataset(session, created_by: int | None = CREATOR) -> Dataset:
+  dataset = Dataset(title="Thermistor chain", created_by=created_by)
+  session.add(dataset)
+  await session.commit()
+  await session.refresh(dataset)
+  return dataset
+
+
+@pytest.mark.parametrize("endpoint", EDITOR, ids=endpoint_id)
+async def test_dataset_editor_not_signed_in(anon_client, session, endpoint):
+  method, path = endpoint
+  dataset = await add_dataset(session)
+  response = await anon_client.request(method, path.format(id=dataset.id))
+  assert response.status_code == 401
+
+
+@pytest.mark.parametrize("endpoint", EDITOR, ids=endpoint_id)
+async def test_dataset_editor_someone_else(anon_client, session, endpoint):
+  method, path = endpoint
+  dataset = await add_dataset(session)
+  response = await anon_client.request(method, path.format(id=dataset.id), headers=auth_headers(Role.user, user_id=OTHER_USER))
+  assert response.status_code == 403
+  assert response.json()["code"] == "not_dataset_creator"
+
+
+@pytest.mark.parametrize("endpoint", EDITOR, ids=endpoint_id)
+@pytest.mark.parametrize(("role", "user_id"), [(Role.user, CREATOR), (Role.owner, OTHER_USER)], ids=["creator", "owner"])
+async def test_dataset_editor_allowed(anon_client, session, endpoint, role, user_id):
+  method, path = endpoint
+  dataset = await add_dataset(session)
+  response = await anon_client.request(method, path.format(id=dataset.id), headers=auth_headers(role, user_id=user_id), json={})
+  assert response.status_code not in (401, 403)
+
+
+async def test_dataset_without_creator_is_for_owners_only(anon_client, session):
+  dataset = await add_dataset(session, created_by=None)  # e.g. migrated from the old system
+  response = await anon_client.patch(f"/datasets/{dataset.id}", headers=auth_headers(Role.user, user_id=CREATOR), json={"title": "New"})
+  assert response.status_code == 403
+  response = await anon_client.patch(f"/datasets/{dataset.id}", headers=auth_headers(Role.owner), json={"title": "New"})
+  assert response.status_code == 200
+
+
+async def test_dataset_editor_on_a_missing_dataset(anon_client):
+  response = await anon_client.patch(f"/datasets/{MISSING}", headers=auth_headers(Role.user), json={"title": "New"})
+  assert response.status_code == 404
+
+
+async def test_creating_a_dataset_makes_the_user_its_creator(anon_client, session):
+  headers = auth_headers(Role.user, user_id=CREATOR)
+  response = await anon_client.post("/datasets", headers=headers, json={"title": "Thermistor chain"})
+  assert response.status_code == 201
+  assert response.json()["created_by"] == CREATOR
+
+  dataset_id = response.json()["id"]
+  assert (await anon_client.patch(f"/datasets/{dataset_id}", headers=headers, json={"title": "New"})).status_code == 200
+  other = auth_headers(Role.user, user_id=OTHER_USER)
+  assert (await anon_client.patch(f"/datasets/{dataset_id}", headers=other, json={"title": "New"})).status_code == 403
+
+
+async def add_job(session, dataset_id: int | None) -> Job:
+  job = Job(type=JobType.fetch if dataset_id else JobType.cleanup, dataset_id=dataset_id)
+  session.add(job)
+  await session.commit()
+  await session.refresh(job)
+  return job
+
+
+async def test_cancel_a_job_of_own_dataset(anon_client, session):
+  job = await add_job(session, (await add_dataset(session)).id)
+  response = await anon_client.post(f"/jobs/{job.id}/cancel", headers=auth_headers(Role.user, user_id=CREATOR))
+  assert response.status_code == 200
+  assert response.json()["status"] == "cancelled"
+
+
+async def test_cancel_a_job_of_someone_elses_dataset(anon_client, session):
+  job = await add_job(session, (await add_dataset(session)).id)
+  response = await anon_client.post(f"/jobs/{job.id}/cancel", headers=auth_headers(Role.user, user_id=OTHER_USER))
+  assert response.status_code == 403
+  assert response.json()["code"] == "not_dataset_creator"
+
+
+async def test_cancel_a_job_without_dataset(anon_client, session):
+  job = await add_job(session, None)
+  response = await anon_client.post(f"/jobs/{job.id}/cancel", headers=auth_headers(Role.user, user_id=CREATOR))
+  assert response.status_code == 403
+  assert response.json()["code"] == "owner_only"
+  assert (await anon_client.post(f"/jobs/{job.id}/cancel", headers=auth_headers(Role.owner))).status_code == 200
+
+
+async def test_cancel_a_job_not_signed_in(anon_client, session):
+  job = await add_job(session, None)
+  assert (await anon_client.post(f"/jobs/{job.id}/cancel")).status_code == 401

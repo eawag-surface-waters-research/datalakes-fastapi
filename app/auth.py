@@ -17,8 +17,10 @@ import jwt
 from fastapi import Depends
 from fastapi.security import OAuth2AuthorizationCodeBearer
 
+from app.database import SessionDep
 from app.enums import Role
-from app.errors import ApiError, ErrorResponse
+from app.errors import ApiError, ErrorResponse, not_found
+from app.models import Dataset
 from app.schemas.auth import CurrentUser
 
 logger = logging.getLogger(__name__)
@@ -229,9 +231,32 @@ async def current_owner(user: UserDep) -> CurrentUser:
 
 OwnerDep = Annotated[CurrentUser, Depends(current_owner)]
 
-# For the routes: `dependencies=REQUIRE_USER` and `responses={**USER_RESPONSES, ...}`, or the same for owners.
+
+async def check_dataset_editor(session: SessionDep, user: CurrentUser, dataset_id: int) -> None:
+  """
+  Owners may modify every dataset, users only the ones they created.
+  """
+  if user.role == Role.owner:
+    return  # the route itself answers 404 for a dataset that doesn't exist
+
+  dataset = await session.get(Dataset, dataset_id)
+  if dataset is None:
+    raise not_found("Dataset", dataset_id)
+  if dataset.created_by != user.id:
+    raise ApiError(403, "not_dataset_creator", f"Only the creator of dataset {dataset_id} and owners can modify it.")
+
+
+async def dataset_editor(dataset_id: int, session: SessionDep, user: UserDep) -> CurrentUser:
+  """The signed-in user, who must be the creator of the dataset in the path, or an owner."""
+  await check_dataset_editor(session, user, dataset_id)
+  return user
+
+
+# For the routes: `dependencies=REQUIRE_USER` and `responses={**USER_RESPONSES, ...}`, the same for owners, and for the creator of
+# the dataset in the path or an owner (`REQUIRE_EDITOR`, `EDITOR_RESPONSES`).
 REQUIRE_USER = [Depends(current_user)]
 REQUIRE_OWNER = [Depends(current_owner)]
+REQUIRE_EDITOR = [Depends(dataset_editor)]
 
 NOT_SIGNED_IN: dict[str, Any] = {
   "model": ErrorResponse,
@@ -241,4 +266,8 @@ USER_RESPONSES: dict[int | str, dict[str, Any]] = {401: NOT_SIGNED_IN}
 OWNER_RESPONSES: dict[int | str, dict[str, Any]] = {
   401: NOT_SIGNED_IN,
   403: {"model": ErrorResponse, "description": "Signed in, but not an owner (`owner_only`)."},
+}
+EDITOR_RESPONSES: dict[int | str, dict[str, Any]] = {
+  401: NOT_SIGNED_IN,
+  403: {"model": ErrorResponse, "description": "Signed in, but neither the dataset's creator nor an owner (`not_dataset_creator`)."},
 }

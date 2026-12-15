@@ -5,6 +5,7 @@ from fastapi import APIRouter, Body
 from fastapi.openapi.models import Example
 from sqlmodel import col, select
 
+from app.auth import EDITOR_RESPONSES, REQUIRE_EDITOR
 from app.database import SessionDep
 from app.enums import DatasetKind, VariableRole
 from app.errors import ApiError, ErrorResponse, not_found
@@ -208,7 +209,9 @@ async def list_variables(dataset_id: int, session: SessionDep):
   "/{dataset_id}/variables",
   response_model=list[VariableRead],
   summary="Set all of a dataset's variables",
+  dependencies=REQUIRE_EDITOR,
   responses={
+    **EDITOR_RESPONSES,
     200: {
       "description": "The dataset's variables, in the order sent.",
       "content": {
@@ -344,7 +347,9 @@ async def set_variables(
   response_model=VariableRead,
   status_code=201,
   summary="Add a variable",
+  dependencies=REQUIRE_EDITOR,
   responses={
+    **EDITOR_RESPONSES,
     201: {"description": "The variable was added.", "content": {"application/json": {"example": read_example(903, TEMPERATURE)}}},
     **NOT_FOUND_RESPONSE,
     409: {
@@ -463,7 +468,9 @@ def renamed(keys: list[str], old: str, new: str) -> list[str]:
   "/{dataset_id}/variables/{variable_id}",
   response_model=VariableRead,
   summary="Update a variable",
+  dependencies=REQUIRE_EDITOR,
   responses={
+    **EDITOR_RESPONSES,
     200: {
       "description": "The updated variable.",
       "content": {"application/json": {"example": read_example(903, {**TEMPERATURE, "legacy_axis": "z"})}},
@@ -582,7 +589,9 @@ async def update_variable(
   "/{dataset_id}/variables/{variable_id}",
   status_code=204,
   summary="Remove a variable",
+  dependencies=REQUIRE_EDITOR,
   responses={
+    **EDITOR_RESPONSES,
     204: {"description": "The variable was removed."},
     404: {"model": ErrorResponse, "description": "The dataset or the variable doesn't exist."},
     409: {

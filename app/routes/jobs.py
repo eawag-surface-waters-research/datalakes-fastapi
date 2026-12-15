@@ -4,9 +4,9 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 from sqlmodel import col, select
 
-from app.auth import OWNER_RESPONSES, REQUIRE_OWNER
+from app.auth import OWNER_RESPONSES, REQUIRE_OWNER, USER_RESPONSES, UserDep, check_dataset_editor
 from app.database import SessionDep
-from app.enums import JobStatus, JobType
+from app.enums import JobStatus, JobType, Role
 from app.errors import ApiError, ErrorResponse, not_found
 from app.models import Dataset, Job
 from app.schemas import JobRead
@@ -213,9 +213,14 @@ async def get_job(job_id: int, session: SessionDep):
       "description": "The job has already ended.",
       "content": {"application/json": {"example": {"detail": "Job 5790 already ended (failed)", "code": "job_finished"}}},
     },
+    **USER_RESPONSES,
+    403: {
+      "model": ErrorResponse,
+      "description": "Signed in, but the job is of a dataset the user didn't create (`not_dataset_creator`), or of no dataset (`owner_only`).",
+    },
   },
 )
-async def cancel_job(job_id: int, session: SessionDep):
+async def cancel_job(job_id: int, session: SessionDep, user: UserDep):
   """
   Cancels a queued or running job.
 
@@ -230,6 +235,12 @@ async def cancel_job(job_id: int, session: SessionDep):
   job = await session.get(Job, job_id, with_for_update=True)
   if job is None:
     raise not_found("Job", job_id)
+
+  if job.dataset_id is not None:
+    await check_dataset_editor(session, user, job.dataset_id)
+  elif user.role != Role.owner:  # e.g. a cleanup or export job
+    raise ApiError(403, "owner_only", "Only owners can cancel jobs that don't belong to a dataset.")
+
   if job.status == JobStatus.queued:
     job.status = JobStatus.cancelled
     job.finished_at = datetime.now(UTC)

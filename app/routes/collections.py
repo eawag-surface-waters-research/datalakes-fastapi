@@ -6,7 +6,7 @@ from sqlalchemy import delete, func, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 
-from app.auth import OWNER_RESPONSES, REQUIRE_OWNER
+from app.auth import EDITOR_RESPONSES, OWNER_RESPONSES, REQUIRE_EDITOR, REQUIRE_OWNER
 from app.database import SessionDep
 from app.enums import DatasetStatus
 from app.errors import ErrorResponse, not_found
@@ -189,7 +189,9 @@ async def delete_collection(collection_id: int, session: SessionDep):
   "/{collection_id}/datasets/{dataset_id}",
   status_code=204,
   summary="Add a dataset to a collection",
+  dependencies=REQUIRE_EDITOR,
   responses={
+    **EDITOR_RESPONSES,
     204: {"description": "The dataset is in the collection."},
     404: {"model": ErrorResponse, "description": "The collection or the dataset doesn't exist."},
   },
@@ -200,7 +202,7 @@ async def add_dataset_to_collection(collection_id: int, dataset_id: int, session
   A dataset can be in several collections. Drafts and link datasets can be added too. Increases the dataset's `version`, since its metadata
   includes its collections.
 
-  **Access:** owner.
+  **Access:** user (own datasets) or owner. A user can add their datasets to any collection.
   """
   await ensure_exists(session, collection_id, dataset_id)
   statement = (
@@ -218,7 +220,9 @@ async def add_dataset_to_collection(collection_id: int, dataset_id: int, session
   "/{collection_id}/datasets/{dataset_id}",
   status_code=204,
   summary="Remove a dataset from a collection",
+  dependencies=REQUIRE_EDITOR,
   responses={
+    **EDITOR_RESPONSES,
     204: {"description": "The dataset is not in the collection."},
     404: {"model": ErrorResponse, "description": "The collection or the dataset doesn't exist."},
   },
@@ -228,7 +232,7 @@ async def remove_dataset_from_collection(collection_id: int, dataset_id: int, se
   Removes a dataset from a collection. The dataset itself is not deleted. Removing a dataset that isn't in the collection does nothing.
   Increases the dataset's `version`, since its metadata includes its collections.
 
-  **Access:** owner.
+  **Access:** user (own datasets) or owner.
   """
   await ensure_exists(session, collection_id, dataset_id)
   statement = (

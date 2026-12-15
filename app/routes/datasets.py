@@ -5,6 +5,7 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 
+from app.auth import EDITOR_RESPONSES, REQUIRE_EDITOR, USER_RESPONSES, UserDep
 from app.database import SessionDep
 from app.enums import DatasetKind, DatasetSort, DatasetStatus, FeatureType, JobType
 from app.errors import ApiError, ErrorResponse, not_found
@@ -107,6 +108,7 @@ async def list_datasets(
   status_code=201,
   summary="Create a dataset",
   responses={
+    **USER_RESPONSES,
     409: {
       "model": ErrorResponse,
       "description": "A dataset with the given `id` already exists.",
@@ -115,7 +117,7 @@ async def list_datasets(
     422: {"model": ErrorResponse, "description": "The dataset is invalid, e.g. a link dataset without `external_url`, or a site that doesn't exist."},
   },
 )
-async def create_dataset(data: DatasetCreate, session: SessionDep):
+async def create_dataset(data: DatasetCreate, session: SessionDep, user: UserDep):
   """
   Creates a dataset. New datasets are drafts unless `status` says otherwise, so they can be set up before they're listed.
 
@@ -127,11 +129,13 @@ async def create_dataset(data: DatasetCreate, session: SessionDep):
   dataset's ID. `kind` can't be changed later.
 
   The response has the IDs of the site, contact person, organisation and license only. `GET /datasets/{dataset_id}` returns them in full.
+
+  **Access:** user. Whoever creates the dataset becomes its creator (`created_by`) and can then modify it.
   """
   if data.id is not None and await dataset_exists(session, data.id):
     raise already_exists(data.id)
   await check_references(session, data, REFERENCES)
-  dataset = Dataset.model_validate(data)
+  dataset = Dataset.model_validate(data, update={"created_by": user.id})
   if data.id is not None:
     await advance_id_sequence(session, data.id)
 
@@ -200,7 +204,9 @@ async def get_dataset(dataset_id: int, session: SessionDep, expand: Expand = Tru
   response_model=DatasetRead,
   response_model_exclude_unset=True,  # leaves out the referenced objects, which are never expanded here
   summary="Update a dataset",
+  dependencies=REQUIRE_EDITOR,
   responses={
+    **EDITOR_RESPONSES,
     404: {"model": ErrorResponse, "description": "The dataset doesn't exist."},
     409: {
       "model": ErrorResponse,
@@ -283,7 +289,9 @@ async def update_dataset(
   "/{dataset_id}",
   status_code=204,
   summary="Delete a dataset",
+  dependencies=REQUIRE_EDITOR,
   responses={
+    **EDITOR_RESPONSES,
     204: {"description": "The dataset was deleted."},
     404: {"model": ErrorResponse, "description": "The dataset doesn't exist."},
     **CONFLICT_RESPONSE,

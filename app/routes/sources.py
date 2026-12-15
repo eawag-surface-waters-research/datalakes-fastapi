@@ -5,7 +5,7 @@ from fastapi import APIRouter, Body, Response
 from fastapi.openapi.models import Example
 from sqlmodel import select
 
-from app.auth import REQUIRE_USER, USER_RESPONSES
+from app.auth import EDITOR_RESPONSES, REQUIRE_EDITOR, REQUIRE_USER, USER_RESPONSES
 from app.backends import SOURCE_TYPES, SourceInput
 from app.database import SessionDep
 from app.enums import DatasetKind
@@ -232,7 +232,9 @@ async def get_source(dataset_id: int, session: SessionDep):
   "/datasets/{dataset_id}/source",
   response_model=SourceRead,
   summary="Set or replace a dataset's source",
+  dependencies=REQUIRE_EDITOR,
   responses={
+    **EDITOR_RESPONSES,
     200: {"description": "The source was replaced.", "content": {"application/json": {"example": SOURCE_READ_EXAMPLE}}},
     201: {
       "model": SourceRead,
@@ -346,7 +348,8 @@ async def set_source(
   "/datasets/{dataset_id}/source",
   status_code=204,
   summary="Remove a dataset's source",
-  responses={204: {"description": "The source was removed."}, **NO_SOURCE_RESPONSE, **CONFLICT_RESPONSE},
+  dependencies=REQUIRE_EDITOR,
+  responses={**EDITOR_RESPONSES, 204: {"description": "The source was removed."}, **NO_SOURCE_RESPONSE, **CONFLICT_RESPONSE},
 )
 async def delete_source(dataset_id: int, session: SessionDep):
   """
