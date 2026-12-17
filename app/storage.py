@@ -16,6 +16,16 @@ def repo_dir(dataset_id: int) -> Path:
   return filesystem_root() / "icechunk" / str(dataset_id)
 
 
+def git_dir(dataset_id: int) -> Path:
+  """The bare clone of the dataset's git repository"""
+  return filesystem_root() / "git" / str(dataset_id)
+
+
+def attachments_dir(dataset_id: int) -> Path:
+  """The content of the dataset's attachments, under their path in the repository"""
+  return filesystem_root() / "attachments" / str(dataset_id)
+
+
 def export_tmp_dir() -> Path:
   """Where the worker writes an export's zip before uploading it."""
   return filesystem_root() / "tmp" / "exports"

@@ -1,3 +1,4 @@
+from app.models.attachments import Attachment, RepositoryFile
 from app.models.collections import Collection, CollectionDataset
 from app.models.coverage import Coverage
 from app.models.datasets import Dataset
@@ -12,6 +13,7 @@ from app.models.variables import Variable
 from app.models.vocabularies import License, Organisation, Parameter, Person, SiteType
 
 __all__ = [
+  "Attachment",
   "CatalogueVersion",
   "Collection",
   "CollectionDataset",
@@ -26,6 +28,7 @@ __all__ = [
   "Parameter",
   "Person",
   "RegenerateRun",
+  "RepositoryFile",
   "Site",
   "SiteType",
   "Source",

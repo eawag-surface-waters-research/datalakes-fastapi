@@ -1,3 +1,4 @@
+from app.schemas.attachments import AttachmentBase, AttachmentCreate, AttachmentRead, RepositoryFileBase, RepositoryFileRead
 from app.schemas.auth import CurrentUser, TokenResponse
 from app.schemas.collections import CollectionBase, CollectionCreate, CollectionDetail, CollectionRead, CollectionUpdate
 from app.schemas.coverage import CoverageBase
@@ -32,6 +33,9 @@ from app.schemas.vocabularies import (
 )
 
 __all__ = [
+  "AttachmentBase",
+  "AttachmentCreate",
+  "AttachmentRead",
   "CatalogueVersionBase",
   "CollectionBase",
   "CollectionCreate",
@@ -70,6 +74,8 @@ __all__ = [
   "PersonRead",
   "PersonUpdate",
   "RegenerateRunBase",
+  "RepositoryFileBase",
+  "RepositoryFileRead",
   "SiteBase",
   "SiteCreate",
   "SiteRead",

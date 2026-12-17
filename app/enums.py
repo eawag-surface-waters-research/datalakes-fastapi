@@ -67,6 +67,8 @@ class JobType(StrEnum):
   export = "export"
   cleanup = "cleanup"  # deletes what's no longer needed: old jobs, expired exports
   dataset_cleanup = "dataset_cleanup"  # deletes the files of a deleted dataset
+  repository_list = "repository_list"  # lists the files of a dataset's git repository
+  attachment_pull = "attachment_pull"  # copies a dataset's new and changed attachments from its git repository
   test = "test"
 
 
@@ -83,6 +85,12 @@ class FileStatus(StrEnum):
   ok = "ok"
   failed = "failed"
   ignored = "ignored"
+
+
+class AttachmentStatus(StrEnum):
+  pending = "pending"
+  ok = "ok"
+  missing = "missing"
 
 
 class DataFormat(StrEnum):
