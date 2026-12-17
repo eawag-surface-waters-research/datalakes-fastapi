@@ -9,7 +9,7 @@ Sign-in is with GitHub.
 | Public     | Anyone without signing in, including people who sign in but aren't in the team | Read everything readable                                                                                              |
 | User       | A member of the Datalakes GitHub team                                          | Everything public, plus create draft datasets and modify the ones they created, and add sites and vocabulary entries  |
 | Owner      | A maintainer of the Datalakes GitHub team                                      | Everything a user can, on all datasets, plus publishing datasets, editing shared entries, collections and maintenance |
-| Sync token | Airflow, one token per dataset                                                 | Trigger a sync of that one dataset                                                                                    |
+| Sync token | Airflow, one token per dataset                                                 | Trigger a sync of that one dataset, and list its repository and pull its attachments                                  |
 
 ## Datasets
 
@@ -102,6 +102,18 @@ Nothing implemented yet. To be discussed/brainstormed.
 | GET    | `/datasets/{dataset_id}/profiles`     |   ✓    |   ✓   |   ✓   |            |       |
 | GET    | `/datasets/{dataset_id}/availability` |   ✓    |   ✓   |   ✓   |            |       |
 | GET    | `/availability`                       |   ✓    |   ✓   |   ✓   |            |       |
+
+## Attachments
+
+| Method | Path                                                          | Public | User  | Owner | Sync token | Notes |
+| ------ | ------------------------------------------------------------- | :----: | :---: | :---: | :--------: | ----- |
+| POST   | `/datasets/{dataset_id}/repository/list`                      |        |  own  |   ✓   |     ✓      |       |
+| GET    | `/datasets/{dataset_id}/repository/files`                     |   ✓    |   ✓   |   ✓   |            |       |
+| GET    | `/datasets/{dataset_id}/attachments`                          |   ✓    |   ✓   |   ✓   |            |       |
+| POST   | `/datasets/{dataset_id}/attachments`                          |        |  own  |   ✓   |            |       |
+| DELETE | `/datasets/{dataset_id}/attachments/{attachment_id}`          |        |  own  |   ✓   |            |       |
+| GET    | `/datasets/{dataset_id}/attachments/{attachment_id}/download` |   ✓    |   ✓   |   ✓   |            |       |
+| POST   | `/datasets/{dataset_id}/attachments/pull`                     |        |  own  |   ✓   |     ✓      |       |
 
 ## Exports
 

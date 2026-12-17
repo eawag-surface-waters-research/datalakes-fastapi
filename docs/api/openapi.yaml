@@ -94,6 +94,8 @@ tags:
     description: Background work run by the worker, with its status, progress, errors, log and result.
   - name: Files
     description: The file index, listing every file copied from a dataset's source with its size, time range and processing status.
+  - name: Attachments
+    description: Documents that go with a dataset, such as a README or processing scripts, picked from the files of its public git repository and kept up to date with pulls. Listing the repository and pulling run as jobs.
   # Data
   - name: Data
     description: Read a dataset's values for a time and depth range, its latest values or its profile casts, as JSON, binary or CSV.
@@ -2828,6 +2830,314 @@ paths:
           $ref: "#/components/responses/ValidationError"
 
   # ---------------------------------------------------------------------------
+  # Attachments
+  # ---------------------------------------------------------------------------
+  /datasets/{dataset_id}/repository/list:
+    parameters:
+      - $ref: "#/components/parameters/dataset_id"
+    post:
+      tags: [Attachments]
+      operationId: listRepository
+      security:
+        - signIn: []
+        - syncToken: []
+      summary: List the files of a dataset's git repository
+      description: |
+        Queues a `repository_list` job and returns it. The worker reads the default branch of the public git repository in the dataset's `repository_url` and replaces the dataset's repository listing (`GET /datasets/{dataset_id}/repository/files`) with the files the branch has now. No file content is downloaded.
+
+        `repository_url` must be the `https` address of a public repository. The repository is read anonymously, so a private repository fails the job. Submodules and symbolic links aren't listed.
+
+        Only one `repository_list` or `attachment_pull` job per dataset runs at a time. If one is already queued or running, this returns 409 with the job's ID.
+
+        - **Drafts** are listed as usual.
+        - **Link datasets** can have a repository and attachments too.
+
+        **Access:** user (own datasets) or owner, or the dataset's sync token.
+      responses:
+        "202":
+          description: The job was queued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+              examples:
+                repository_list:
+                  $ref: "#/components/examples/QueuedRepositoryListJob"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/RepositoryJobConflict"
+        "422":
+          $ref: "#/components/responses/NoRepository"
+
+  /datasets/{dataset_id}/repository/files:
+    parameters:
+      - $ref: "#/components/parameters/dataset_id"
+    get:
+      tags: [Attachments]
+      operationId: listRepositoryFiles
+      summary: List the files in a dataset's git repository
+      description: |
+        Lists the files of the dataset's git repository, as the last `repository_list` job found them, sorted by path. These are the files that can be attached with `POST /datasets/{dataset_id}/attachments`.
+
+        The list is empty before the repository is first listed, and after `repository_url` changes until it's listed again. It doesn't change by itself when the repository changes: queue `POST /datasets/{dataset_id}/repository/list` to update it.
+
+        - **Drafts:** listed like any other.
+        - **Link datasets:** listed like any other.
+
+        **Access:** public.
+      responses:
+        "200":
+          description: The repository's files.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepositoryFileList"
+              example:
+                - path: README.md
+                  blob_sha: 8f94139338f9404f26296befa88755fc2598c289
+                  attached: true
+                - path: notes/events.csv
+                  blob_sha: 3b18e512dba79e4c8300dd08aeb37f8e728b8dad
+                  attached: true
+                - path: scripts/process.py
+                  blob_sha: e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+                  attached: false
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /datasets/{dataset_id}/attachments:
+    parameters:
+      - $ref: "#/components/parameters/dataset_id"
+    get:
+      tags: [Attachments]
+      operationId: listAttachments
+      summary: List a dataset's attachments
+      description: |
+        Lists the files attached to the dataset from its git repository, sorted by path, with whether their content has been copied yet. Download one with `GET /datasets/{dataset_id}/attachments/{attachment_id}/download`.
+
+        Attachments are documents that go with the dataset, such as a README or the processing scripts.
+
+        - **Drafts:** listed like any other.
+        - **Link datasets:** listed like any other.
+
+        **Access:** public.
+      responses:
+        "200":
+          description: The attachments.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AttachmentList"
+              example:
+                - id: 41
+                  dataset_id: 123
+                  path: README.md
+                  status: ok
+                  blob_sha: 8f94139338f9404f26296befa88755fc2598c289
+                  size: 2048
+                  pulled_at: "2024-10-30T10:21:12Z"
+                  created_at: "2024-10-12T08:02:40Z"
+                - id: 42
+                  dataset_id: 123
+                  path: notes/events.csv
+                  status: pending
+                  blob_sha: null
+                  size: null
+                  pulled_at: null
+                  created_at: "2024-10-30T10:25:03Z"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      tags: [Attachments]
+      operationId: addAttachment
+      security:
+        - signIn: []
+      summary: Attach a file of the dataset's git repository
+      description: |
+        Attaches a file of the dataset's git repository to the dataset. The path must be in the repository listing (`GET /datasets/{dataset_id}/repository/files`).
+
+        The new attachment is `pending`: its content is copied by the next `attachment_pull` job (`POST /datasets/{dataset_id}/attachments/pull`), and it can't be downloaded before. Attaching a file doesn't change the dataset's `version`.
+
+        - **Drafts:** files can be attached as usual.
+        - **Link datasets** can have attachments too.
+
+        **Access:** user (own datasets) or owner.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AttachmentCreate"
+            example:
+              path: notes/events.csv
+      responses:
+        "201":
+          description: The file was attached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Attachment"
+              example:
+                id: 42
+                dataset_id: 123
+                path: notes/events.csv
+                status: pending
+                blob_sha: null
+                size: null
+                pulled_at: null
+                created_at: "2024-10-30T10:25:03Z"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The file is already attached to the dataset.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                detail: notes/events.csv is already attached to dataset 123 (attachment 42)
+                code: already_attached
+        "422":
+          description: The path isn't in the repository listing, or the request is invalid.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                not_in_repository:
+                  summary: The path isn't in the repository listing
+                  value:
+                    detail: notes/event.csv is not in the repository of dataset 123. List the repository to see its current files.
+                    code: not_in_repository
+                wrong_type:
+                  summary: A field has the wrong type
+                  value:
+                    detail: "path: Input should be a valid string"
+                    code: validation_error
+
+  /datasets/{dataset_id}/attachments/{attachment_id}:
+    parameters:
+      - $ref: "#/components/parameters/dataset_id"
+      - $ref: "#/components/parameters/attachment_id"
+    delete:
+      tags: [Attachments]
+      operationId: deleteAttachment
+      security:
+        - signIn: []
+      summary: Remove an attachment
+      description: |
+        Removes a file from the dataset's attachments. It stays in the git repository and can be attached again. Its copied content is deleted by the next `attachment_pull` job.
+
+        **Access:** user (own datasets) or owner.
+      responses:
+        "204":
+          description: The attachment was removed.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /datasets/{dataset_id}/attachments/{attachment_id}/download:
+    parameters:
+      - $ref: "#/components/parameters/dataset_id"
+      - $ref: "#/components/parameters/attachment_id"
+    get:
+      tags: [Attachments]
+      operationId: downloadAttachment
+      summary: Download an attachment
+      description: |
+        Returns the attachment's content as it was at the last `attachment_pull` job, as a download named after the file. A `missing` attachment returns the last copy pulled before it was removed from the repository.
+
+        **Access:** public.
+      responses:
+        "200":
+          description: The file's content. The content type is guessed from the file name, e.g. `text/csv` for `events.csv`, and is `application/octet-stream` if unknown.
+          headers:
+            Content-Disposition:
+              description: Makes browsers save the file under its name, rather than show it.
+              schema:
+                type: string
+              example: attachment; filename="events.csv"
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: The dataset or attachment doesn't exist, or the attachment hasn't been pulled yet.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                not_found:
+                  summary: The attachment doesn't exist
+                  value:
+                    detail: Attachment 99 not found
+                    code: not_found
+                pending:
+                  summary: The attachment hasn't been pulled yet
+                  value:
+                    detail: Attachment 42 hasn't been pulled yet.
+                    code: attachment_pending
+
+  /datasets/{dataset_id}/attachments/pull:
+    parameters:
+      - $ref: "#/components/parameters/dataset_id"
+    post:
+      tags: [Attachments]
+      operationId: pullAttachments
+      security:
+        - signIn: []
+        - syncToken: []
+      summary: Update a dataset's attachments from its git repository
+      description: |
+        Queues an `attachment_pull` job and returns it. The worker reads the default branch of the dataset's git repository, then for each attachment:
+
+        - **New** (`pending`) or **changed** in the repository (its `blob_sha` differs): copies the content and marks it `ok`.
+        - **Unchanged**: leaves it as it is, without downloading it.
+        - **Removed** from the repository: marks it `missing` and keeps the last copy, so it can still be downloaded. It's `ok` again if the file comes back.
+
+        Only the attached files are downloaded, not the whole repository. The copies of removed attachments are deleted. A file larger than `ATTACHMENT_MAX_SIZE` bytes (20 MB by default) fails the job, but the other attachments are still pulled.
+
+        The pull reads the repository itself, so it doesn't need a `repository_list` job first. It doesn't update the repository listing either.
+
+        Only one `repository_list` or `attachment_pull` job per dataset runs at a time. If one is already queued or running, this returns 409 with the job's ID.
+
+        **Access:** user (own datasets) or owner, or the dataset's sync token.
+      responses:
+        "202":
+          description: The job was queued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+              examples:
+                attachment_pull:
+                  $ref: "#/components/examples/QueuedAttachmentPullJob"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/RepositoryJobConflict"
+        "422":
+          $ref: "#/components/responses/NoRepository"
+
+  # ---------------------------------------------------------------------------
   # Data
   # ---------------------------------------------------------------------------
   /datasets/{dataset_id}/data:
@@ -3976,11 +4286,15 @@ components:
             - `sync`: `SyncResult`, what was copied and removed, then checked and written.
             - `rebuild`: `SyncResult`, with nothing copied.
             - `export`: `{"export_id": …}`. The export itself is at `GET /exports/{export_id}`.
+            - `repository_list`: `RepositoryListResult`, the commit listed and how many files it has.
+            - `attachment_pull`: `AttachmentPullResult`, what was copied, unchanged, missing and deleted.
 
             `null` until the job ends.
           anyOf:
             - $ref: "#/components/schemas/SyncResult"
             - $ref: "#/components/schemas/FetchResult"
+            - $ref: "#/components/schemas/RepositoryListResult"
+            - $ref: "#/components/schemas/AttachmentPullResult"
             - type: object
             - type: "null"
         created_at:
@@ -4017,7 +4331,9 @@ components:
         - `export`: zip a dataset's original files for a period and upload them to S3.
         - `cleanup`: delete jobs that ended more than `JOB_RETENTION_DAYS` ago and expired exports. Queued by `POST /admin/cleanup`. Its `dataset_id` is `null`.
         - `dataset_cleanup`: delete the files of a deleted dataset. Queued by `DELETE /datasets/{dataset_id}`. Its `dataset_id` is `null`, as the dataset is gone; the deleted dataset's ID is in `params`.
-      enum: [fetch, sync, rebuild, export, cleanup, dataset_cleanup]
+        - `repository_list`: list the files of a dataset's git repository.
+        - `attachment_pull`: copy a dataset's new and changed attachments from its git repository.
+      enum: [fetch, sync, rebuild, export, cleanup, dataset_cleanup, repository_list, attachment_pull]
 
     JobStatus:
       type: string
@@ -4585,6 +4901,128 @@ components:
         $ref: "#/components/schemas/File"
 
     # -------------------------------------------------------------------------
+    # Attachments
+    # -------------------------------------------------------------------------
+    RepositoryFile:
+      type: object
+      description: A file on the default branch of the dataset's git repository, as the last `repository_list` job found it.
+      required: [path, blob_sha, attached]
+      properties:
+        path:
+          type: string
+          description: Path of the file in the repository, from its root.
+          examples: [notes/events.csv]
+        blob_sha:
+          type: string
+          description: Git's ID of the file's content. It changes when the content changes.
+          examples: [3b18e512dba79e4c8300dd08aeb37f8e728b8dad]
+        attached:
+          type: boolean
+          description: Whether the file is attached to the dataset.
+
+    RepositoryFileList:
+      type: array
+      items:
+        $ref: "#/components/schemas/RepositoryFile"
+
+    AttachmentStatus:
+      type: string
+      description: |
+        - `pending`: attached, but its content hasn't been pulled yet. It can't be downloaded.
+        - `ok`: pulled. The content is the file's as of `pulled_at`.
+        - `missing`: no longer in the repository at the last pull. The last copy can still be downloaded. It's `ok` again if the file comes back.
+      enum: [pending, ok, missing]
+
+    AttachmentCreate:
+      type: object
+      additionalProperties: false
+      required: [path]
+      properties:
+        path:
+          type: string
+          description: Path of a file in the repository listing.
+          examples: [notes/events.csv]
+
+    Attachment:
+      type: object
+      description: A file of the dataset's git repository, attached to the dataset.
+      required: [id, dataset_id, path, status, blob_sha, size, pulled_at, created_at]
+      properties:
+        id:
+          type: integer
+          examples: [42]
+        dataset_id:
+          type: integer
+          examples: [123]
+        path:
+          type: string
+          description: Path of the file in the repository, from its root.
+          examples: [notes/events.csv]
+        status:
+          $ref: "#/components/schemas/AttachmentStatus"
+        blob_sha:
+          type: [string, "null"]
+          description: Git's ID of the content that was pulled. `null` until the first pull.
+          examples: [3b18e512dba79e4c8300dd08aeb37f8e728b8dad]
+        size:
+          type: [integer, "null"]
+          description: Size of the pulled content in bytes. `null` until the first pull.
+          examples: [5120]
+        pulled_at:
+          type: [string, "null"]
+          format: date-time
+          description: When the content was last copied, i.e. when the file was pulled first or last changed. `null` until the first pull.
+        created_at:
+          type: string
+          format: date-time
+          description: When the file was attached.
+
+    AttachmentList:
+      type: array
+      items:
+        $ref: "#/components/schemas/Attachment"
+
+    RepositoryListResult:
+      type: object
+      description: The result of a `repository_list` job.
+      required: [commit, files]
+      properties:
+        commit:
+          type: string
+          description: The commit of the default branch that was listed.
+          examples: [b6f1c3e0a2d94f7e8c5b1a3d9e0f2c4b6a8d0e1f]
+        files:
+          type: integer
+          description: Number of files listed.
+          examples: [37]
+
+    AttachmentPullResult:
+      type: object
+      description: The result of an `attachment_pull` job.
+      required: [commit, pulled, unchanged, missing, deleted]
+      properties:
+        commit:
+          type: string
+          description: The commit of the default branch that was read.
+          examples: [b6f1c3e0a2d94f7e8c5b1a3d9e0f2c4b6a8d0e1f]
+        pulled:
+          type: integer
+          description: Attachments whose content was copied, as they were new or had changed.
+          examples: [1]
+        unchanged:
+          type: integer
+          description: Attachments that hadn't changed.
+          examples: [3]
+        missing:
+          type: integer
+          description: Attachments no longer in the repository.
+          examples: [0]
+        deleted:
+          type: integer
+          description: Copies of removed attachments that were deleted.
+          examples: [0]
+
+    # -------------------------------------------------------------------------
     # Shared
     # -------------------------------------------------------------------------
     Geometry:
@@ -4656,7 +5094,7 @@ components:
         repository_url:
           type: [string, "null"]
           format: uri
-          description: Web address of the code that produces the data, for provenance, e.g. a GitHub repository or one of its branches. It's only a link, and data is never read from it.
+          description: Web address of the dataset's public git repository, e.g. the code that produces the data. Files on its default branch can be attached to the dataset (see `Attachments`), but data is never read from it. Changing it empties the repository listing until it's listed again.
           examples: [https://github.com/LeXPLORE-Platform/Meteostation]
         origin:
           type: [string, "null"]
@@ -6165,6 +6603,14 @@ components:
       schema:
         type: integer
       example: 77
+    attachment_id:
+      name: attachment_id
+      in: path
+      required: true
+      description: Attachment ID.
+      schema:
+        type: integer
+      example: 42
     vocabulary_name:
       name: vocabulary_name
       in: path
@@ -6466,6 +6912,24 @@ components:
               value:
                 detail: "limit: Input should be less than or equal to 1000"
                 code: validation_error
+    RepositoryJobConflict:
+      description: A `repository_list` or `attachment_pull` job of the dataset is already queued or running. Try again when it has ended.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            detail: Dataset 123 already has a job queued (job 5820)
+            code: job_in_progress
+    NoRepository:
+      description: The dataset has no `repository_url`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            detail: Dataset 512 has no repository_url.
+            code: no_repository
     JobAccepted:
       description: The work was queued. Poll `GET /jobs/{job_id}` with its `id` to follow it.
       content:
@@ -6853,6 +7317,36 @@ components:
         log: ""
         result: null
         created_at: "2024-10-30T10:20:00Z"
+        started_at: null
+        finished_at: null
+
+    QueuedRepositoryListJob:
+      summary: A queued repository listing
+      value:
+        id: 5820
+        dataset_id: 123
+        type: repository_list
+        status: queued
+        progress: null
+        error: null
+        log: ""
+        result: null
+        created_at: "2024-10-30T10:20:00Z"
+        started_at: null
+        finished_at: null
+
+    QueuedAttachmentPullJob:
+      summary: A queued attachment pull
+      value:
+        id: 5821
+        dataset_id: 123
+        type: attachment_pull
+        status: queued
+        progress: null
+        error: null
+        log: ""
+        result: null
+        created_at: "2024-10-30T10:21:00Z"
         started_at: null
         finished_at: null
 
