@@ -94,6 +94,7 @@ EDITOR = [
   ("POST", "/datasets/{id}/bump-version"),
   ("POST", "/datasets/{id}/repository/list"),
   ("POST", "/datasets/{id}/attachments"),
+  ("POST", "/datasets/{id}/attachments/pull"),
   ("DELETE", f"/datasets/{{id}}/attachments/{MISSING}"),
   ("PUT", f"/collections/{MISSING}/datasets/{{id}}"),
   ("DELETE", f"/collections/{MISSING}/datasets/{{id}}"),

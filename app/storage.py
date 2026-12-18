@@ -26,6 +26,11 @@ def attachments_dir(dataset_id: int) -> Path:
   return filesystem_root() / "attachments" / str(dataset_id)
 
 
+def attachments_tmp_dir(dataset_id: int) -> Path:
+  """Where the worker downloads a dataset's attachments before moving them into `attachments_dir`."""
+  return filesystem_root() / "tmp" / "attachments" / str(dataset_id)
+
+
 def export_tmp_dir() -> Path:
   """Where the worker writes an export's zip before uploading it."""
   return filesystem_root() / "tmp" / "exports"

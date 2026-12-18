@@ -1,16 +1,20 @@
+import mimetypes
+from pathlib import PurePosixPath
 from typing import Annotated
 
 from fastapi import APIRouter, Body
+from fastapi.responses import FileResponse
 from sqlmodel import and_, col, select
 
 from app.auth import EDITOR_RESPONSES, REQUIRE_EDITOR, REQUIRE_SYNC_ACCESS, SYNC_RESPONSES
 from app.database import SessionDep
-from app.enums import JobStatus, JobType
+from app.enums import AttachmentStatus, JobStatus, JobType
 from app.errors import ApiError, ErrorResponse, not_found
 from app.models import Attachment, Dataset, Job, RepositoryFile
 from app.routes.jobs import QUEUED_JOB_EXAMPLE
 from app.routes.sync import job_in_progress_error
 from app.schemas import AttachmentCreate, AttachmentRead, JobRead, RepositoryFileRead
+from app.storage import attachments_dir, is_safe_relative_path
 from app.worker.queue import enqueue
 
 router = APIRouter(prefix="/datasets", tags=["Attachments"])
@@ -295,3 +299,95 @@ async def delete_attachment(dataset_id: int, attachment_id: int, session: Sessio
     raise not_found("Attachment", attachment_id)
   await session.delete(attachment)
   await session.commit()
+
+
+@router.post(
+  "/{dataset_id}/attachments/pull",
+  response_model=JobRead,
+  status_code=202,
+  summary="Update a dataset's attachments from its git repository",
+  dependencies=REQUIRE_SYNC_ACCESS,
+  responses={
+    **SYNC_RESPONSES,
+    **job_queued_response(JobType.attachment_pull),
+    **NOT_FOUND_RESPONSE,
+    **REPOSITORY_JOB_CONFLICT_RESPONSE,
+    **NO_REPOSITORY_RESPONSE,
+  },
+)
+async def pull_attachments(dataset_id: int, session: SessionDep):
+  """
+  Queues an `attachment_pull` job and returns it. The worker reads the default branch of the dataset's git repository, then for each
+  attachment:
+
+  - **New** (`pending`) or **changed** in the repository (its `blob_sha` differs): copies the content and marks it `ok`.
+  - **Unchanged**: leaves it as it is, without downloading it.
+  - **Removed** from the repository: marks it `missing` and keeps the last copy, so it can still be downloaded. It's `ok` again if the
+    file comes back.
+
+  Only the attached files are downloaded. The copies of removed attachments are deleted. A file larger than
+  2 MB fails the job, but the other attachments are still pulled.
+
+  Only one `repository_list` or `attachment_pull` job per dataset runs at a time. If one is already queued or running, this returns 409
+  with the job's ID.
+
+  **Access:** user (own datasets) or owner, or the dataset's sync token.
+  """
+  return await queue_repository_job(session, dataset_id, JobType.attachment_pull)
+
+
+@router.get(
+  "/{dataset_id}/attachments/{attachment_id}/download",
+  response_class=FileResponse,
+  summary="Download an attachment",
+  responses={
+    200: {
+      "description": "The file's content. The content type is guessed from the file name, e.g. `text/csv` for `events.csv`, and is "
+      "`application/octet-stream` if unknown.",
+      "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
+      "headers": {
+        "Content-Disposition": {
+          "description": "Makes browsers save the file under its name, rather than show it.",
+          "schema": {"type": "string"},
+          "example": 'attachment; filename="events.csv"',
+        }
+      },
+    },
+    404: {
+      "model": ErrorResponse,
+      "description": "The dataset or attachment doesn't exist, or the attachment hasn't been pulled yet.",
+      "content": {
+        "application/json": {
+          "examples": {
+            "not_found": {"summary": "The attachment doesn't exist", "value": {"detail": "Attachment 99 not found", "code": "not_found"}},
+            "pending": {
+              "summary": "The attachment hasn't been pulled yet",
+              "value": {"detail": "Attachment 42 hasn't been pulled yet.", "code": "attachment_pending"},
+            },
+          }
+        }
+      },
+    },
+  },
+)
+async def download_attachment(dataset_id: int, attachment_id: int, session: SessionDep):
+  """
+  Returns the attachment's content as it was at the last `attachment_pull` job, as a download named after the file. A `missing`
+  attachment returns the last copy pulled before it was removed from the repository.
+
+  **Access:** public.
+  """
+  attachment = await session.get(Attachment, attachment_id)
+  if attachment is None or attachment.dataset_id != dataset_id:
+    raise not_found("Attachment", attachment_id)
+
+  path = attachments_dir(dataset_id) / attachment.path
+  if attachment.status == AttachmentStatus.pending or not is_safe_relative_path(attachment.path) or not path.is_file():
+    raise ApiError(404, "attachment_pending", f"Attachment {attachment_id} hasn't been pulled yet.")
+
+  name = PurePosixPath(attachment.path).name
+  media_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+  # `attachment` so browsers save the file rather than render it (it may be HTML), and `nosniff` so they don't guess another type
+  return FileResponse(
+    path, media_type=media_type, filename=name, content_disposition_type="attachment", headers={"X-Content-Type-Options": "nosniff"}
+  )

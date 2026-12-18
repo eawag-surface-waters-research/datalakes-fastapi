@@ -6,6 +6,7 @@ To add a job type:
 """
 
 from app.enums import JobType
+from app.worker.handlers.attachment_pull import AttachmentPullHandler
 from app.worker.handlers.base import Handler, NoParams
 from app.worker.handlers.cleanup import CleanupHandler
 from app.worker.handlers.dataset_cleanup import DatasetCleanupHandler
@@ -17,6 +18,7 @@ from app.worker.handlers.sync import SyncHandler
 from app.worker.handlers.test import TestHandler
 
 HANDLERS: list[type[Handler]] = [
+  AttachmentPullHandler,
   CleanupHandler,
   DatasetCleanupHandler,
   ExportHandler,
@@ -31,6 +33,7 @@ HANDLERS_BY_TYPE: dict[JobType, Handler] = {handler.type: handler() for handler 
 __all__ = [
   "HANDLERS",
   "HANDLERS_BY_TYPE",
+  "AttachmentPullHandler",
   "CleanupHandler",
   "DatasetCleanupHandler",
   "ExportHandler",
