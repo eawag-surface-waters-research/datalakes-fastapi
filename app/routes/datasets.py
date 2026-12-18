@@ -78,7 +78,6 @@ async def list_datasets(
   `sort` is one of:
   - `title`: alphabetically. Datasets without a title come last.
   - `recent`: latest data first (by `time_end`). Datasets without data come last.
-  - `downloads`: most downloaded first.
 
   The site, contact person, organisation and license of each dataset are returned in full next to their IDs, unless `expand=false`.
 
@@ -111,8 +110,6 @@ async def list_datasets(
 
   if sort == DatasetSort.recent:
     query = query.order_by(col(Dataset.time_end).desc().nulls_last())
-  elif sort == DatasetSort.downloads:
-    query = query.order_by(col(Dataset.downloads).desc())
 
   query = query.order_by(func.lower(Dataset.title).nulls_last(), col(Dataset.id))  # to make the sort stable
 

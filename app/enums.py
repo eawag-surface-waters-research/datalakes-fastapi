@@ -14,7 +14,6 @@ class DatasetStatus(StrEnum):
 class DatasetSort(StrEnum):
   title = "title"
   recent = "recent"
-  downloads = "downloads"
 
 
 class DatasetKind(StrEnum):

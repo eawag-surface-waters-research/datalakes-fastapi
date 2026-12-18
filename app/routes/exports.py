@@ -7,7 +7,7 @@ from app.database import SessionDep
 from app.enums import ExportStatus, JobType
 from app.errors import ApiError, ErrorResponse, not_found
 from app.exports import export_state, select_files
-from app.models import Dataset, Export, Job
+from app.models import Export, Job
 from app.openapi import PUBLIC_TAG
 from app.schemas.exports import ExportEstimate, ExportRead, ExportRequest
 
@@ -296,10 +296,5 @@ async def download_export(export_id: str, session: SessionDep):
   link = export.presigned_url
   if link is None:
     raise RuntimeError(f"Export {export_id} is ready but has no presigned URL")
-
-  dataset = await session.get(Dataset, export.dataset_id, with_for_update=True)
-  if dataset is not None:
-    dataset.downloads += 1
-    await session.commit()
 
   return RedirectResponse(link, status_code=307)

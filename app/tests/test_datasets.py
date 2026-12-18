@@ -30,7 +30,6 @@ async def test_create_dataset_defaults_to_a_draft(client):
   assert body["status"] == "draft"
   assert body["kind"] == "data"
   assert body["version"] == 1
-  assert body["downloads"] == 0
   assert body["time_start"] is None
   assert body["snapshot_id"] is None
   assert body["created_at"] is not None
@@ -242,9 +241,9 @@ async def test_list_datasets_expands_with_one_query_per_reference(client, refere
 async def test_list_datasets_sorting(client, session):
   session.add_all(
     [
-      Dataset(title="b old", status=DatasetStatus.published, downloads=5, time_end=datetime(2020, 1, 1, tzinfo=UTC)),
-      Dataset(title="A no data", status=DatasetStatus.published, downloads=1),
-      Dataset(title="c new", status=DatasetStatus.published, downloads=9, time_end=datetime(2024, 1, 1, tzinfo=UTC)),
+      Dataset(title="b old", status=DatasetStatus.published, time_end=datetime(2020, 1, 1, tzinfo=UTC)),
+      Dataset(title="A no data", status=DatasetStatus.published),
+      Dataset(title="c new", status=DatasetStatus.published, time_end=datetime(2024, 1, 1, tzinfo=UTC)),
     ]
   )
   await session.flush()
@@ -254,7 +253,6 @@ async def test_list_datasets_sorting(client, session):
 
   assert await titles("title") == ["A no data", "b old", "c new"]  # ignoring case
   assert await titles("recent") == ["c new", "b old", "A no data"]  # datasets without data come last
-  assert await titles("downloads") == ["c new", "b old", "A no data"]
   assert [dataset["title"] for dataset in (await client.get("/datasets")).json()] == await titles("title")  # the default
 
 

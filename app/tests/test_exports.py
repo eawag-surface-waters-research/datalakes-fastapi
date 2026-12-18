@@ -364,14 +364,11 @@ async def test_status_of_an_unknown_export(client):
 # --- download ---
 
 
-async def test_download_redirects_and_counts(client, session, dataset, files):
+async def test_download_redirects(client, session, dataset, files):
   export = await add_export(session, dataset, ExportStatus.ready, **ready())
-  for _ in range(2):
-    response = await client.get(f"/exports/{export.id}/download")
-    assert response.status_code == 307
-    assert response.headers["location"] == PRESIGNED
-  await session.refresh(dataset)
-  assert dataset.downloads == 2
+  response = await client.get(f"/exports/{export.id}/download")
+  assert response.status_code == 307
+  assert response.headers["location"] == PRESIGNED
 
 
 async def test_download_of_a_running_export(client, session, dataset, files):
@@ -394,8 +391,6 @@ async def test_download_of_an_expired_export(client, session, dataset, files, st
   response = await client.get(f"/exports/{export.id}/download")
   assert response.status_code == 404
   assert response.json() == {"code": "export_expired", "detail": f"Export {export.id} has expired. Create it again with POST /exports."}
-  await session.refresh(dataset)
-  assert dataset.downloads == 0
 
 
 async def test_download_of_a_failed_export(client, session, dataset, files):

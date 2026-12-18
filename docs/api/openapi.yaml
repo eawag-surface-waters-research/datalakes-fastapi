@@ -178,10 +178,9 @@ paths:
           description: |
             - `title`: alphabetically. Datasets without a title come last.
             - `recent`: latest data first (by `time_end`). Datasets without data come last.
-            - `downloads`: most downloaded first.
           schema:
             type: string
-            enum: [title, recent, downloads]
+            enum: [title, recent]
             default: title
           example: recent
         - $ref: "#/components/parameters/expand"
@@ -221,7 +220,6 @@ paths:
                       time_end: "2024-10-29T23:50:00Z"
                       depth_min: 0.5
                       depth_max: 110.0
-                      downloads: 1520
                       version: 14
                       snapshot_id: D3S4D4BFT5T65BYNMQHG
                       created_at: "2019-03-20T09:12:00Z"
@@ -451,7 +449,6 @@ paths:
                     time_end: null
                     depth_min: null
                     depth_max: null
-                    downloads: 0
                     version: 2
                     snapshot_id: null
                     created_at: "2024-10-30T09:00:00Z"
@@ -5203,7 +5200,6 @@ components:
             - time_end
             - depth_min
             - depth_max
-            - downloads
             - version
             - snapshot_id
             - created_at
@@ -5239,10 +5235,6 @@ components:
             depth_max:
               type: [number, "null"]
               description: Deepest depth in metres. Computed like `depth_min`.
-            downloads:
-              type: integer
-              minimum: 0
-              description: How often the dataset was downloaded.
             version:
               type: integer
               minimum: 1
@@ -6969,7 +6961,6 @@ components:
         time_end: "2024-10-29T23:50:00Z"
         depth_min: 0.5
         depth_max: 110.0
-        downloads: 1520
         version: 14
         created_at: "2019-03-20T09:12:00Z"
         updated_at: "2024-10-30T00:05:00Z"
@@ -7092,7 +7083,6 @@ components:
         time_end: null
         depth_min: null
         depth_max: null
-        downloads: 0
         version: 1
         created_at: "2024-10-30T09:00:00Z"
         updated_at: "2024-10-30T09:00:00Z"
@@ -7127,7 +7117,6 @@ components:
         time_end: null
         depth_min: null
         depth_max: null
-        downloads: 0
         version: 1
         created_at: "2024-10-30T09:00:00Z"
         updated_at: "2024-10-30T09:00:00Z"

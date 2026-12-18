@@ -18,7 +18,6 @@ class Dataset(DatasetBase, table=True):
   time_end: datetime | None = Field(default=None, sa_type=TIMESTAMPTZ, index=True)
   depth_min: float | None = None
   depth_max: float | None = None
-  downloads: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
   version: int = Field(default=1, sa_column_kwargs={"server_default": "1"})
   snapshot_id: str | None = None  # the snapshot of the dataset's Icechunk repository that holds its current data
   built_at: datetime | None = Field(default=None, sa_type=TIMESTAMPTZ)
