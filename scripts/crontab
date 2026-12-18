@@ -1,0 +1,3 @@
+# The scheduler's jobs run by supercronic in the compose. Times are in UTC.
+# daily at 03:00: delete old jobs and expired exports
+0 3 * * * python -m scripts.queue_cleanup_job

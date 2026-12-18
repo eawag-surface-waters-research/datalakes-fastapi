@@ -18,8 +18,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl git && rm 
 WORKDIR /code
 COPY --from=builder /code/.venv /code/.venv
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
+# supercronic runs the scheduler's crontab: a cron for containers that keeps the environment and logs to stdout
+ARG SUPERCRONIC_VERSION=v0.2.52
+ARG SUPERCRONIC_SHA256=e618162b8c48b42027460defcfebf68349011c99c65e263a9965623a035be48f
+RUN curl -fsSL -o /usr/local/bin/supercronic "https://github.com/aptible/supercronic/releases/download/${SUPERCRONIC_VERSION}/supercronic-linux-amd64" \
+ && echo "${SUPERCRONIC_SHA256}  /usr/local/bin/supercronic" | sha256sum -c - \
+ && chmod +x /usr/local/bin/supercronic
+
 ENV PATH="/code/.venv/bin:$PATH"
 COPY ./app /code/app
 COPY ./alembic.ini /code/alembic.ini
 COPY ./migrations /code/migrations
+COPY ./scripts /code/scripts
+
 CMD ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4", "--no-server-header"]

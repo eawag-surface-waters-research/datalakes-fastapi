@@ -88,6 +88,23 @@ services:
       - "${FILESYSTEM}:/code/filesystem"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+  scheduler:
+    build: .
+    command: ["supercronic", "/code/scripts/crontab"] # queues the jobs in scripts/crontab
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      DB_USER: "${DB_USER}"
+      DB_PASSWORD: "${DB_PASSWORD}"
+      DB_HOST: "${DB_HOST}"
+      DB_PORT: "${DB_PORT}"
+      DB_DATABASE: "${DB_DATABASE}"
+    container_name:
+      datalakes-scheduler
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
   nginx:
     image: nginx:1.29-alpine
     container_name:
