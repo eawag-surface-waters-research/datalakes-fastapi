@@ -49,7 +49,7 @@ TIME_SERIES_PROFILE_EXAMPLE = {
     "end": "2024-03-01T00:20:00Z",
     "depth_min": 0,
     "depth_max": 1.5,
-    "mask": False,
+    "mask": True,
     "blocks": True,
   },
   "blocks": [
@@ -94,7 +94,7 @@ TIME_SERIES_EXAMPLE = {
     "end": "2024-10-30T09:20:00Z",
     "depth_min": None,
     "depth_max": None,
-    "mask": False,
+    "mask": True,
   },
   "coordinates": {
     "time": {"unit": "UTC", "dimensions": ["time"], "values": ["2024-10-30T09:00:00.000Z", "2024-10-30T09:10:00.000Z", "2024-10-30T09:20:00.000Z"]},
@@ -116,7 +116,7 @@ PROFILE_EXAMPLE = {
     "after": None,
     "depth_min": None,
     "depth_max": 1.5,
-    "mask": False,
+    "mask": True,
   },
   "profile": {"time": "2024-05-14T08:32:00Z", "latitude": 46.4525, "longitude": 6.589, "depth_min": 0.5, "depth_max": 305.0, "levels": 6104},
   "coordinates": {
@@ -208,7 +208,7 @@ AxisMax = Annotated[
 ]
 Mask = Annotated[
   bool,
-  Query(description="Replace the values flagged as bad with `null`."),
+  Query(description="Replace the values flagged as bad with `null`. With `false`, values are returned as stored."),
 ]
 Blocks = Annotated[
   bool,
@@ -282,7 +282,7 @@ async def get_data(
   nearest: Nearest = None,
   before: Before = None,
   after: After = None,
-  mask: Mask = False,
+  mask: Mask = True,
   blocks: Blocks = False,
   format: Format = DataFormat.json,
   if_none_match: IfNoneMatch = None,
@@ -305,7 +305,7 @@ async def get_data(
 
   A time range without data returns empty arrays (no blocks with `blocks=true`). Missing values are `null`.
 
-  **Masking:** With `mask=true`, the values flagged as bad are replaced by `null`. A non-zero flag means bad.
+  **Masking:** By default (`mask=true`), the values flagged as bad are replaced by `null`. A non-zero flag means bad. With `mask=false`, values are returned as stored.
 
   **Binary format** (`format=binary`, media type `application/vnd.datalakes.data`): the same document, but each `values` is replaced
   by where its values are, `{"dtype": "float32", "shape": [51240, 48], "offset": 409920}`, also inside the blocks. The body is:
@@ -561,15 +561,15 @@ def cast_body(
   },
 )
 async def get_latest(
-  dataset_id: int, session: SessionDep, response: Response, variables: Variables = None, mask: Mask = False, if_none_match: IfNoneMatch = None
+  dataset_id: int, session: SessionDep, response: Response, variables: Variables = None, mask: Mask = True, if_none_match: IfNoneMatch = None
 ):
   """
   Returns the latest valid value of each variable, with its time. For a variable with depth, it's the latest time step with any
   valid value, with the values at each depth (`null` where that depth had none). For profile datasets, it's the latest cast.
 
-  **Masking:** With `mask=true`, the values flagged as bad don't count as valid: the latest value is the latest one that isn't
+  **Masking:** By default (`mask=true`), the values flagged as bad don't count as valid: the latest value is the latest one that isn't
   flagged, and the flagged values at its time are `null`. For profile datasets, it's still the latest cast, with its flagged values
-  `null`. The flags themselves are never masked.
+  `null`. The flags themselves are never masked. With `mask=false`, flagged values are valid like any other.
 
   - **Drafts:** work like any other dataset.
   - **Link datasets** have no data here (404 with code `link_dataset`).

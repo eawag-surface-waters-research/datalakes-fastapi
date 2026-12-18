@@ -328,6 +328,7 @@ def test_select_casts_without_casts(selection):
 
 
 async def get_data(client, dataset_id: int, headers: dict | None = None, **params):
+  params.setdefault("mask", False)  # the tests compare with the source values, unless they mask
   return await client.get(f"/datasets/{dataset_id}/data", params=params, headers=headers)
 
 
@@ -519,6 +520,7 @@ async def test_unchanged_cast_answers_304(client, casts):
 
 
 async def get_latest(client, dataset_id: int, **params):
+  params.setdefault("mask", False)
   return await client.get(f"/datasets/{dataset_id}/latest", params=params)
 
 

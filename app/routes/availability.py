@@ -21,7 +21,10 @@ REFERENCES: dict[str, Reference] = {"site_id": Reference("Site", Site, SiteRead)
 
 AvailabilityVariable = Annotated[str, Query(description="The data variable, by key. Flags have no availability.", examples=["temperature"])]
 AvailabilityMask = Annotated[
-  bool, Query(description="Leave out the values flagged as bad: those where one of their flag variables isn't 0. A missing flag keeps the value.")
+  bool,
+  Query(
+    description="Leave out the values flagged as bad: those where one of their flag variables isn't 0. A missing flag keeps the value. With `false`, flagged values count as valid."
+  ),
 ]
 
 AVAILABILITY_EXAMPLE = {
@@ -59,7 +62,7 @@ async def get_availability(
   variable: AvailabilityVariable,
   start: Start = None,
   end: End = None,
-  mask: AvailabilityMask = False,
+  mask: AvailabilityMask = True,
   if_none_match: IfNoneMatch = None,
 ):
   """
@@ -73,7 +76,7 @@ async def get_availability(
 
   With `start` and `end`, only the intervals or days that overlap the range are returned.
 
-  With `mask=true`, the values flagged as bad don't count as valid.
+  By default (`mask=true`), the values flagged as bad don't count as valid. With `mask=false`, they do.
 
   - **Drafts:** work like any other dataset.
   - **Link datasets** have no data here (404 with code `link_dataset`).
@@ -147,7 +150,7 @@ async def search_availability(
     int | None,
     Query(description="Only datasets measuring this parameter, and only the variables measuring it count towards `first` and `last`.", examples=[5]),
   ] = None,
-  mask: AvailabilityMask = False,
+  mask: AvailabilityMask = True,
   expand: Expand = True,
 ):
   """
@@ -155,7 +158,7 @@ async def search_availability(
   period. For `timeSeries` and `timeSeriesProfile` that's a value inside one of their intervals, for `profile` a cast (see
   `GET /datasets/{dataset_id}/availability`).
 
-  With `mask=true`, the values flagged as bad don't count as valid.
+  By default (`mask=true`), the values flagged as bad don't count as valid. With `mask=false`, they do.
 
   Drafts and link datasets are left out.
 

@@ -141,6 +141,7 @@ def nulls(values: np.ndarray) -> list:
 
 
 async def get_data(client, dataset_id: int, headers: dict[str, str] | None = None, **params):
+  params.setdefault("mask", False)  # the tests compare with the source values, unless they mask
   return await client.get(f"/datasets/{dataset_id}/data", params=params, headers=headers)
 
 
@@ -676,6 +677,20 @@ async def test_mask_replaces_flagged_values_with_null(client, time_series):
   assert body["variables"]["temperature_qual"]["values"] == nulls(source.temp_qual.values)
 
 
+async def test_values_are_masked_by_default(client, time_series):
+  response = await client.get(f"/datasets/{time_series.dataset.id}/data")
+  body = response.json()
+  assert body["query"]["mask"] is True
+  assert body["variables"]["temperature"]["values"] == nulls(masked(time_series.source.temp, time_series.source.temp_qual).values)
+
+
+async def test_latest_is_masked_by_default(client, time_series):
+  response = await client.get(f"/datasets/{time_series.dataset.id}/latest", params={"variables": "temperature"})
+  expected = await get_latest(client, time_series.dataset.id, variables="temperature", mask=True)
+  assert response.status_code == 200, response.text
+  assert response.json() == expected.json()
+
+
 async def test_mask_without_requesting_the_flag(client, time_series):
   source = time_series.source
   response = await get_data(client, time_series.dataset.id, mask=True, variables="temperature")
@@ -922,6 +937,7 @@ async def test_unknown_format(client, time_series):
 
 
 async def get_latest(client, dataset_id: int, headers: dict[str, str] | None = None, **params):
+  params.setdefault("mask", False)
   return await client.get(f"/datasets/{dataset_id}/latest", params=params, headers=headers)
 
 

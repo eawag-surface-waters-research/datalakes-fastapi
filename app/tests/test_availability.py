@@ -63,6 +63,7 @@ async def casts(session) -> Dataset:
 
 
 async def get_availability(client, dataset_id: int, headers: dict | None = None, **params):
+  params.setdefault("mask", False)
   return await client.get(f"/datasets/{dataset_id}/availability", params=params, headers=headers)
 
 
@@ -87,6 +88,14 @@ async def test_intervals_of_a_variable(client, chain):
   assert response.json()["intervals"] == [{"start": iso(at(2)), "end": iso(at(4))}]
 
 
+async def test_intervals_are_masked_by_default(client, session, chain):
+  temperature = (await session.exec(select(Variable).where(Variable.dataset_id == chain.id, Variable.key == "temperature"))).one()
+  await add_coverage(session, temperature, [(at(1), at(2))], masked=True)
+
+  response = await client.get(f"/datasets/{chain.id}/availability", params={"variable": "temperature"})
+  assert response.json()["intervals"] == [{"start": iso(at(1)), "end": iso(at(2))}]
+
+
 async def test_masked_intervals_leave_out_the_flagged_values(client, session, chain):
   temperature = (await session.exec(select(Variable).where(Variable.dataset_id == chain.id, Variable.key == "temperature"))).one()
   await add_coverage(session, temperature, [(at(1), at(2)), (at(20), at(25, 6))], masked=True)
@@ -95,7 +104,7 @@ async def test_masked_intervals_leave_out_the_flagged_values(client, session, ch
   assert response.status_code == 200, response.text
   assert response.json()["intervals"] == [{"start": iso(at(1)), "end": iso(at(2))}, {"start": iso(at(20)), "end": iso(at(25, 6))}]
   response = await get_availability(client, chain.id, variable="temperature")
-  assert response.json()["intervals"] == [{"start": iso(start), "end": iso(end)} for start, end in INTERVALS]  # unmasked by default
+  assert response.json()["intervals"] == [{"start": iso(start), "end": iso(end)} for start, end in INTERVALS]  # unmasked with mask=false
 
 
 async def test_intervals_overlapping_the_range_are_cut_to_it(client, chain):
@@ -240,6 +249,7 @@ def listed(dataset: Dataset, first: datetime, last: datetime, site: dict | None 
 
 
 async def search(client, **params) -> list[dict]:
+  params.setdefault("mask", False)
   response = await client.get("/availability", params=params)
   assert response.status_code == 200, response.text
   return response.json()

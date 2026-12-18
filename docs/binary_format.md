@@ -23,7 +23,7 @@ The header is the JSON response, with each `values` replaced by where its array 
   "dataset_id": 448,
   "version": 5,
   "feature_type": "timeSeriesProfile",
-  "query": {"variables": ["temp"], "start": "2024-01-01T00:00:00Z", "end": "2024-12-31T23:59:59.999999Z", "depth_min": null, "depth_max": null, "mask": false},
+  "query": {"variables": ["temp"], "start": "2024-01-01T00:00:00Z", "end": "2024-12-31T23:59:59.999999Z", "depth_min": null, "depth_max": null, "mask": true},
   "blocks": [
     {
       "coordinates": {

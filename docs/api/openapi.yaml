@@ -3165,7 +3165,7 @@ paths:
 
         **Which cast:** for a profile dataset, `nearest` returns the cast closest to a time, and `before` or `after` the closest cast strictly before or after it, so a cast's `time` steps to its neighbour (404 with code `no_cast` past the first or last cast). Without them, the latest cast. They can't be combined with each other, and a profile dataset can't take `start` and `end` (400 with code `invalid_profile_selection`). Other feature types can't take them (400 with code `not_profile_dataset`).
 
-        **Flags**: values are returned as stored. Flag variables are returned when they're requested, like any variable. With `mask=true`, values flagged as bad are replaced by `null`: those where one of the variable's flags isn't 0, even if the flags aren't requested. A missing flag keeps the value, and the flags themselves are never masked. Issues never mask values: they're listed at `GET /datasets/{dataset_id}/issues`.
+        **Flags**: flag variables are returned when they're requested, like any variable. By default (`mask=true`), values flagged as bad are replaced by `null`: those where one of the variable's flags isn't 0, even if the flags aren't requested. With `mask=false`, values are returned as stored. A missing flag keeps the value, and the flags themselves are never masked. Issues never mask values: they're listed at `GET /datasets/{dataset_id}/issues`.
 
         **Formats:** JSON by default. `format=csv` returns one row per time (or per sample of a cast), with a column per coordinate and variable headed by its key, and an empty field for a missing value. It's only for `timeSeries` and `profile` datasets, as a `timeSeriesProfile` has variables on two dimensions (400). `format=binary` is for clients that plot a lot of data, such as the website: the same document as a JSON header, followed by the values as little-endian typed arrays (times as `float64` milliseconds since 1970-01-01 UTC, depths `float64`, variables `float32` with NaN for missing values). The body is the header's length (`uint32`), the header (padded with spaces to a multiple of 8 bytes), then the arrays, each at a multiple of 8 bytes. In the header, each `values` is replaced by `{dtype, shape, offset}`, the offset counted from the end of the header.
 
@@ -3280,7 +3280,7 @@ paths:
       description: |
         Returns the latest valid value of each variable, with its time. For a variable with depth, it's the latest time step with any valid value, with the values at each depth (`null` where that depth had none). For profile datasets, it's the latest cast.
 
-        **Masking:** With `mask=true`, the values flagged as bad don't count as valid: the latest value is the latest one that isn't flagged, and the flagged values at its time are `null`. For profile datasets, it's still the latest cast, with its flagged values `null`. The flags themselves are never masked.
+        **Masking:** By default (`mask=true`), the values flagged as bad don't count as valid: the latest value is the latest one that isn't flagged, and the flagged values at its time are `null`. For profile datasets, it's still the latest cast, with its flagged values `null`. The flags themselves are never masked. With `mask=false`, flagged values are valid like any other.
 
         - **Drafts:** work like any other dataset.
         - **Link datasets** have no data here (404 with code `link_dataset`).
@@ -3447,7 +3447,7 @@ paths:
 
         With `start` and `end`, only the intervals or days that overlap the range are returned; intervals are cut to the range.
 
-        With `mask=true`, the values flagged as bad don't count as valid, as in `GET /datasets/{dataset_id}/data?mask=true`.
+        By default (`mask=true`), the values flagged as bad don't count as valid, as in `GET /datasets/{dataset_id}/data`. With `mask=false`, they do.
 
         Issues, problems and events alike, don't count as gaps.
 
@@ -3526,7 +3526,7 @@ paths:
       description: |
         Lists the published datasets with valid data between `start` and `end`, by title, with their first and last valid value in the period. For `timeSeries` and `timeSeriesProfile` that's a value inside one of their intervals, for `profile` a cast (see `GET /datasets/{dataset_id}/availability`). Combine with `bbox`, `site_id` and `parameter` to answer questions such as "which datasets measured water temperature in Lake Geneva in 2023?".
 
-        With `mask=true`, the values flagged as bad don't count as valid.
+        By default (`mask=true`), the values flagged as bad don't count as valid. With `mask=false`, they do.
 
         Drafts and link datasets are left out: drafts aren't listed, and link datasets have no data here.
 
@@ -6726,18 +6726,18 @@ components:
     availability_mask:
       name: mask
       in: query
-      description: "Leave out the values flagged as bad: those where one of their flag variables isn't 0. A missing flag keeps the value."
+      description: "Leave out the values flagged as bad: those where one of their flag variables isn't 0. A missing flag keeps the value. With `false`, flagged values count as valid."
       schema:
         type: boolean
-        default: false
+        default: true
     mask:
       name: mask
       in: query
-      description: "Replace values flagged as bad with `null`: those where one of their flag variables isn't 0. A missing flag keeps the value. Issues never mask values."
+      description: "Replace values flagged as bad with `null`: those where one of their flag variables isn't 0. A missing flag keeps the value. With `false`, values are returned as stored. Issues never mask values."
       schema:
         type: boolean
-        default: false
-      example: false
+        default: true
+      example: true
     format:
       name: format
       in: query
@@ -7502,7 +7502,7 @@ components:
           end: "2024-10-30T09:20:00Z"
           depth_min: null
           depth_max: null
-          mask: false
+          mask: true
         coordinates:
           time:
             unit: UTC
@@ -7532,7 +7532,7 @@ components:
           end: "2024-03-01T00:20:00Z"
           depth_min: 0
           depth_max: 1.5
-          mask: false
+          mask: true
         blocks:
           - coordinates:
               time:
@@ -7578,7 +7578,7 @@ components:
           after: null
           depth_min: null
           depth_max: 1.5
-          mask: false
+          mask: true
         profile:
           time: "2024-05-14T08:32:00Z"
           latitude: 46.4525
