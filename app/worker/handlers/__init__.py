@@ -12,10 +12,20 @@ from app.worker.handlers.dataset_cleanup import DatasetCleanupHandler
 from app.worker.handlers.export import ExportHandler
 from app.worker.handlers.fetch import FetchHandler
 from app.worker.handlers.rebuild import RebuildHandler
+from app.worker.handlers.repository_list import RepositoryListHandler
 from app.worker.handlers.sync import SyncHandler
 from app.worker.handlers.test import TestHandler
 
-HANDLERS: list[type[Handler]] = [CleanupHandler, DatasetCleanupHandler, ExportHandler, FetchHandler, RebuildHandler, SyncHandler, TestHandler]
+HANDLERS: list[type[Handler]] = [
+  CleanupHandler,
+  DatasetCleanupHandler,
+  ExportHandler,
+  FetchHandler,
+  RebuildHandler,
+  RepositoryListHandler,
+  SyncHandler,
+  TestHandler,
+]
 HANDLERS_BY_TYPE: dict[JobType, Handler] = {handler.type: handler() for handler in HANDLERS}
 
 __all__ = [
@@ -28,6 +38,7 @@ __all__ = [
   "Handler",
   "NoParams",
   "RebuildHandler",
+  "RepositoryListHandler",
   "SyncHandler",
   "TestHandler",
 ]

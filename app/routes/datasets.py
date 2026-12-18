@@ -3,13 +3,13 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Query
 from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import col, select
+from sqlmodel import col, delete, select
 
 from app.auth import EDITOR_RESPONSES, NOT_SIGNED_IN, OWNER_RESPONSES, REQUIRE_EDITOR, REQUIRE_OWNER, USER_RESPONSES, OptionalUserDep, UserDep
 from app.database import SessionDep
 from app.enums import DatasetKind, DatasetSort, DatasetStatus, FeatureType, JobType, Role
 from app.errors import ApiError, ErrorResponse, not_found
-from app.models import CollectionDataset, Dataset, License, Organisation, Person, Site, Variable
+from app.models import CollectionDataset, Dataset, License, Organisation, Person, RepositoryFile, Site, Variable
 from app.openapi import PUBLIC_TAG
 from app.params import Bbox, End, Expand, Start, parse_bbox, parse_time_range
 from app.references import Reference, check_references, expand_references
@@ -302,6 +302,9 @@ async def update_dataset(
     dataset.sqlmodel_update(changed)
     dataset.version += 1
     session.add(dataset)
+    if "repository_url" in changed:
+      # delete the attachment files since the repository has changed
+      await session.exec(delete(RepositoryFile).where(col(RepositoryFile.dataset_id) == dataset_id))
     await session.commit()
     await session.refresh(dataset)
 

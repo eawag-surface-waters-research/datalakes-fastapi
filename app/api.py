@@ -15,6 +15,7 @@ from app.errors import add_exception_handlers
 from app.observability import setup_observability
 from app.openapi import ADMIN_DOCS_URL, setup_openapi
 from app.routes import (
+  attachments,
   auth,
   availability,
   collections,
@@ -119,6 +120,7 @@ app.include_router(sources.router)
 app.include_router(sync.router)
 app.include_router(jobs.router)
 app.include_router(files.router)
+app.include_router(attachments.router)
 app.include_router(data.router)
 app.include_router(profiles.router)
 app.include_router(availability.router)

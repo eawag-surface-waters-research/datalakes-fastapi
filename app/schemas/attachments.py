@@ -11,6 +11,7 @@ from app.sql import TIMESTAMPTZ, enum_type
 class RepositoryFileBase(SQLModel):
   path: str
   blob_sha: str
+  commit_sha: str  # the commit the file was listed at
 
 
 class RepositoryFileRead(SQLModel):
@@ -20,6 +21,10 @@ class RepositoryFileRead(SQLModel):
   blob_sha: str = Field(
     description="Git's ID of the file's content. It changes when the content changes.",
     schema_extra={"examples": ["3b18e512dba79e4c8300dd08aeb37f8e728b8dad"]},
+  )
+  commit_sha: str = Field(
+    description="The commit of the default branch that the files were listed at.",
+    schema_extra={"examples": ["b6f1c3e0a2d94f7e8c5b1a3d9e0f2c4b6a8d0e1f"]},
   )
   attached: bool = Field(description="Whether the file is attached to the dataset.")
 

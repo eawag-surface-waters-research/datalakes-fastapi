@@ -2840,7 +2840,7 @@ paths:
         - syncToken: []
       summary: List the files of a dataset's git repository
       description: |
-        Queues a `repository_list` job and returns it. The worker reads the default branch of the public git repository in the dataset's `repository_url` and replaces the dataset's repository listing (`GET /datasets/{dataset_id}/repository/files`) with the files the branch has now. No file content is downloaded.
+        Queues a `repository_list` job and returns it. The worker reads the default branch of the public git repository in the dataset's `repository_url` and replaces the dataset's repository listing (`GET /datasets/{dataset_id}/repository/files`) with the files the branch has now. No file content is downloaded. If the branch's latest commit is the one listed last time, the listing is kept as it is.
 
         `repository_url` must be the `https` address of a public repository. The repository is read anonymously, so a private repository fails the job. Submodules and symbolic links aren't listed.
 
@@ -2897,12 +2897,15 @@ paths:
               example:
                 - path: README.md
                   blob_sha: 8f94139338f9404f26296befa88755fc2598c289
+                  commit_sha: b6f1c3e0a2d94f7e8c5b1a3d9e0f2c4b6a8d0e1f
                   attached: true
                 - path: notes/events.csv
                   blob_sha: 3b18e512dba79e4c8300dd08aeb37f8e728b8dad
+                  commit_sha: b6f1c3e0a2d94f7e8c5b1a3d9e0f2c4b6a8d0e1f
                   attached: true
                 - path: scripts/process.py
                   blob_sha: e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+                  commit_sha: b6f1c3e0a2d94f7e8c5b1a3d9e0f2c4b6a8d0e1f
                   attached: false
         "404":
           $ref: "#/components/responses/NotFound"
@@ -4903,7 +4906,7 @@ components:
     RepositoryFile:
       type: object
       description: A file on the default branch of the dataset's git repository, as the last `repository_list` job found it.
-      required: [path, blob_sha, attached]
+      required: [path, blob_sha, commit_sha, attached]
       properties:
         path:
           type: string
@@ -4913,6 +4916,10 @@ components:
           type: string
           description: Git's ID of the file's content. It changes when the content changes.
           examples: [3b18e512dba79e4c8300dd08aeb37f8e728b8dad]
+        commit_sha:
+          type: string
+          description: The commit of the default branch that the files were listed at.
+          examples: [b6f1c3e0a2d94f7e8c5b1a3d9e0f2c4b6a8d0e1f]
         attached:
           type: boolean
           description: Whether the file is attached to the dataset.
@@ -4982,7 +4989,7 @@ components:
     RepositoryListResult:
       type: object
       description: The result of a `repository_list` job.
-      required: [commit, files]
+      required: [commit, files, unchanged]
       properties:
         commit:
           type: string
@@ -4992,6 +4999,10 @@ components:
           type: integer
           description: Number of files listed.
           examples: [37]
+        unchanged:
+          type: boolean
+          description: Whether the commit is the one listed last time, so the listing was kept as it was.
+          examples: [false]
 
     AttachmentPullResult:
       type: object
