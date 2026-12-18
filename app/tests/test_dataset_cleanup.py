@@ -36,6 +36,17 @@ def write_repo(filesystem: Path, dataset_id: int) -> Path:
   return root
 
 
+def write_attachments(filesystem: Path, dataset_id: int) -> list[Path]:
+  """Stand-ins for the clone of the dataset's git repository and its attachments."""
+  clone = filesystem / "git" / str(dataset_id)
+  clone.mkdir(parents=True)
+  (clone / "HEAD").write_text("ref")
+  attachments = filesystem / "attachments" / str(dataset_id)
+  (attachments / "notes").mkdir(parents=True)
+  (attachments / "notes" / "events.csv").write_text("time,event")
+  return [clone, attachments]
+
+
 async def run_cleanup(engine: AsyncEngine, make_worker, **params) -> Job:
   async with AsyncSession(engine, expire_on_commit=False) as session:
     job = await enqueue(session, JobType.dataset_cleanup, params=params)
@@ -53,6 +64,8 @@ async def test_deleting_a_dataset_deletes_its_files(worker_engine, worker_client
   repo = write_repo(filesystem, dataset_id)
   other_archive = write_archive(filesystem, other_id)
   other_repo = write_repo(filesystem, other_id)
+  clone, attachments = write_attachments(filesystem, dataset_id)
+  other_clone, other_attachments = write_attachments(filesystem, other_id)
 
   assert (await worker_client.delete(f"/datasets/{dataset_id}")).status_code == 204
   assert archive.exists()  # the API doesn't touch the files, the worker does
@@ -61,9 +74,13 @@ async def test_deleting_a_dataset_deletes_its_files(worker_engine, worker_client
   async with AsyncSession(worker_engine) as session:
     job = (await session.exec(select(Job).where(Job.type == JobType.dataset_cleanup))).one()
   assert job.status == JobStatus.succeeded
-  assert job.result == {"files_deleted": 5}
+  assert job.result == {"files_deleted": 7}
   assert not archive.exists()
   assert not repo.exists()
+  assert not clone.exists()
+  assert not attachments.exists()
+  assert (other_clone / "HEAD").exists()
+  assert (other_attachments / "notes" / "events.csv").exists()
   assert (filesystem / "raw").is_dir()
   assert sorted(path.name for path in other_archive.rglob("*.nc")) == ["a.nc", "b.nc", "c.nc"]  # other datasets keep their files
   assert sorted(path.name for path in other_repo.rglob("*") if path.is_file()) == ["1", "repo"]

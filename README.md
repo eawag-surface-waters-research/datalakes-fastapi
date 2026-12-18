@@ -109,7 +109,7 @@ uv run python -m app.main # starts the API on http://localhost:8000
 
 The database schema is created by migrations. Run `uv run alembic upgrade head` after starting a fresh database and after pulling new migrations. With `docker-compose.yml`, the `migrate` service does this before the API starts.
 
-Jobs (fetches, syncs, rebuilds, exports) are run by a separate worker process. Run it next to the API:
+Jobs (fetches, syncs, rebuilds, exports, repository listings and attachment pulls) are run by a separate worker process. Run it next to the API:
 
 ```console
 uv run python -m app.main --worker                       # runs queued jobs until Ctrl+C
@@ -158,7 +158,7 @@ Always review the generated file. Autogenerate does not detect renames (it drops
 
 Pytest can be directly run with FastAPI. Tests are located in the folder `app/tests`.
 
-Navigate to the top directory of the repository to run pytest. You need to make sure the database container is running, and the local S3 server for the source tests. The source tests also need [rclone](https://rclone.org/install/) installed.
+Navigate to the top directory of the repository to run pytest. You need to make sure the database container is running, and the local S3 server for the source tests. The source tests also need [rclone](https://rclone.org/install/) installed, and the attachment tests [git](https://git-scm.com/downloads).
 
 ```console
 docker compose -f docker-compose.db.yml up -d

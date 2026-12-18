@@ -473,9 +473,9 @@ paths:
         - signIn: []
       summary: Delete a dataset
       description: |
-        Deletes the dataset and everything that belongs to it: variables, issues, source, file index, jobs and collection memberships. Derived data (raw files, Zarr stores, exports, cache) is removed in the background, by a `dataset_cleanup` job.
+        Deletes the dataset and everything that belongs to it: variables, issues, source, file index, repository listing, attachments, jobs and collection memberships. Derived data (raw files, Zarr stores, the git clone, attachment copies, exports, cache) is removed in the background, by a `dataset_cleanup` job.
 
-        A dataset can't be deleted while a fetch, sync or rebuild of it is queued or running (409): cancel the job first.
+        A dataset can't be deleted while a fetch, sync, rebuild, repository listing or attachment pull of it is queued or running (409): cancel the job first.
 
         **Access:** user (own datasets) or owner.
       responses:
@@ -488,7 +488,14 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/Conflict"
+          description: A fetch, sync, rebuild, repository listing or attachment pull of the dataset is queued or running. Cancel it or try again when it has ended.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                detail: Dataset 123 already has a job running (job 5812)
+                code: job_in_progress
 
   /datasets/{dataset_id}/status:
     parameters:
@@ -3109,7 +3116,7 @@ paths:
         - **Unchanged**: leaves it as it is, without downloading it.
         - **Removed** from the repository: marks it `missing` and keeps the last copy, so it can still be downloaded. It's `ok` again if the file comes back.
 
-        Only the attached files are downloaded, not the whole repository. The copies of removed attachments are deleted. A file larger than `ATTACHMENT_MAX_SIZE` bytes (20 MB by default) fails the job, but the other attachments are still pulled.
+        Only the attached files are downloaded, not the whole repository. The copies of removed attachments are deleted. A file larger than `ATTACHMENT_MAX_SIZE` bytes (2 MB by default) fails the job, but the other attachments are still pulled.
 
         The pull reads the repository itself, so it doesn't need a `repository_list` job first. It doesn't update the repository listing either.
 

@@ -13,6 +13,7 @@ from app.models import CollectionDataset, Dataset, License, Organisation, Person
 from app.openapi import PUBLIC_TAG
 from app.params import Bbox, End, Expand, Start, parse_bbox, parse_time_range
 from app.references import Reference, check_references, expand_references
+from app.routes.attachments import ensure_no_active_repository_job
 from app.routes.sync import CONFLICT_RESPONSE, ensure_no_active_job
 from app.schemas import (
   DatasetCreate,
@@ -395,15 +396,21 @@ async def set_dataset_field(session: SessionDep, dataset_id: int, field: str, va
     **EDITOR_RESPONSES,
     204: {"description": "The dataset was deleted."},
     404: {"model": ErrorResponse, "description": "The dataset doesn't exist."},
-    **CONFLICT_RESPONSE,
+    409: {
+      **CONFLICT_RESPONSE[409],
+      "description": "A fetch, sync, rebuild, repository listing or attachment pull of the dataset is queued or running. "
+      "Cancel it or try again when it has ended.",
+    },
   },
 )
 async def delete_dataset(dataset_id: int, session: SessionDep):
   """
-  Deletes the dataset and everything that belongs to it: variables, issues, source, file index, jobs and collection memberships.
+  Deletes the dataset and everything that belongs to it: variables, issues, source, file index, repository listing, attachments, jobs
+  and collection memberships.
   Its local files are deleted in the background by a `dataset_cleanup` job
 
-  A dataset can't be deleted while a fetch, sync or rebuild of it is queued or running (409): cancel the job first.
+  A dataset can't be deleted while a fetch, sync, rebuild, repository listing or attachment pull of it is queued or running (409):
+  cancel the job first.
 
   **Access:** user (own datasets) or owner.
   """
@@ -413,6 +420,8 @@ async def delete_dataset(dataset_id: int, session: SessionDep):
     raise not_found("Dataset", dataset_id)
 
   await ensure_no_active_job(session, dataset_id)
+  # a listing or pull could write the dataset's clone or attachments again after the cleanup job deleted them
+  await ensure_no_active_repository_job(session, dataset_id)
 
   await session.delete(dataset)
   await enqueue(session, JobType.dataset_cleanup, params={"dataset_id": dataset_id})  # queue job in the same transaction as the delete

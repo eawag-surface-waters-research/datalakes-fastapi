@@ -518,9 +518,10 @@ async def test_delete_unknown_dataset(client):
 
 
 @pytest.mark.parametrize("status", [JobStatus.queued, JobStatus.running])
-async def test_delete_dataset_while_a_job_is_in_progress(client, session, status):
+@pytest.mark.parametrize("type", [JobType.sync, JobType.repository_list, JobType.attachment_pull])
+async def test_delete_dataset_while_a_job_is_in_progress(client, session, status, type):
   created = await create(client)
-  job = Job(dataset_id=created["id"], type=JobType.sync, status=status)
+  job = Job(dataset_id=created["id"], type=type, status=status)
   session.add(job)
   await session.commit()
   response = await client.delete(f"/datasets/{created['id']}")

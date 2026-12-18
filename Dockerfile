@@ -14,7 +14,7 @@ RUN uv sync --locked --no-dev --no-cache
 
 # second stage: copy the virtual environment and run the app
 FROM ${PYTHON_IMAGE}
-RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/* # install curl for healthcheck
+RUN apt-get update && apt-get install -y --no-install-recommends curl git && rm -rf /var/lib/apt/lists/* # curl for the healthcheck, git for the attachments
 WORKDIR /code
 COPY --from=builder /code/.venv /code/.venv
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone

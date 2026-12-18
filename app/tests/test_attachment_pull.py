@@ -236,7 +236,7 @@ async def test_an_attachment_removed_during_the_pull_isnt_copied(worker_engine, 
   assert copies(dataset_id) == {"README.md": "hello\n"}
 
 
-@pytest.mark.parametrize(("value", "expected"), [(None, 20_000_000), ("", 20_000_000), ("1000", 1000)])
+@pytest.mark.parametrize(("value", "expected"), [(None, 2_000_000), ("", 2_000_000), ("1000", 1000)])
 def test_attachment_max_size(monkeypatch, value, expected):
   if value is None:
     monkeypatch.delenv("ATTACHMENT_MAX_SIZE", raising=False)

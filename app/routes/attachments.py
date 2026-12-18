@@ -55,6 +55,12 @@ async def queue_repository_job(session: SessionDep, dataset_id: int, type: JobTy
   if not dataset.repository_url:
     raise ApiError(422, "no_repository", f"Dataset {dataset_id} has no repository_url.")
 
+  await ensure_no_active_repository_job(session, dataset_id)
+  return await enqueue(session, type, dataset_id=dataset_id)
+
+
+async def ensure_no_active_repository_job(session: SessionDep, dataset_id: int) -> None:
+  """Raises 409 if a `repository_list` or `attachment_pull` job of the dataset is queued or running."""
   active_query = (
     select(Job)
     .where(Job.dataset_id == dataset_id, col(Job.type).in_(REPOSITORY_JOB_TYPES), col(Job.status).in_([JobStatus.queued, JobStatus.running]))
@@ -64,8 +70,6 @@ async def queue_repository_job(session: SessionDep, dataset_id: int, type: JobTy
 
   if (active := (await session.exec(active_query)).first()) is not None:
     raise job_in_progress_error(dataset_id, active)
-
-  return await enqueue(session, type, dataset_id=dataset_id)
 
 
 @router.post(
