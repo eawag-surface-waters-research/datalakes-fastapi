@@ -1,14 +1,16 @@
-from fastapi import APIRouter
+from typing import Annotated
+
+from fastapi import APIRouter, Body
 from sqlmodel import and_, col, select
 
-from app.auth import REQUIRE_SYNC_ACCESS, SYNC_RESPONSES
+from app.auth import EDITOR_RESPONSES, REQUIRE_EDITOR, REQUIRE_SYNC_ACCESS, SYNC_RESPONSES
 from app.database import SessionDep
 from app.enums import JobStatus, JobType
 from app.errors import ApiError, ErrorResponse, not_found
 from app.models import Attachment, Dataset, Job, RepositoryFile
 from app.routes.jobs import QUEUED_JOB_EXAMPLE
 from app.routes.sync import job_in_progress_error
-from app.schemas import JobRead, RepositoryFileRead
+from app.schemas import AttachmentCreate, AttachmentRead, JobRead, RepositoryFileRead
 from app.worker.queue import enqueue
 
 router = APIRouter(prefix="/datasets", tags=["Attachments"])
@@ -152,3 +154,144 @@ async def list_repository_files(dataset_id: int, session: SessionDep):
     RepositoryFileRead(path=path, blob_sha=blob_sha, commit_sha=commit_sha, attached=attached)
     for path, blob_sha, commit_sha, attached in (await session.exec(query)).all()
   ]
+
+
+PENDING_ATTACHMENT_EXAMPLE = {
+  "id": 42,
+  "dataset_id": 123,
+  "path": "notes/events.csv",
+  "status": "pending",
+  "blob_sha": None,
+  "size": None,
+  "pulled_at": None,
+  "created_at": "2024-10-30T10:25:03Z",
+}
+ATTACHMENTS_EXAMPLE = [
+  {
+    "id": 41,
+    "dataset_id": 123,
+    "path": "README.md",
+    "status": "ok",
+    "blob_sha": "8f94139338f9404f26296befa88755fc2598c289",
+    "size": 2048,
+    "pulled_at": "2024-10-30T10:21:12Z",
+    "created_at": "2024-10-12T08:02:40Z",
+  },
+  PENDING_ATTACHMENT_EXAMPLE,
+]
+
+
+@router.get(
+  "/{dataset_id}/attachments",
+  response_model=list[AttachmentRead],
+  summary="List a dataset's attachments",
+  responses={200: {"description": "The attachments.", "content": {"application/json": {"example": ATTACHMENTS_EXAMPLE}}}, **NOT_FOUND_RESPONSE},
+)
+async def list_attachments(dataset_id: int, session: SessionDep):
+  """
+  Lists the files attached to the dataset from its git repository, sorted by path, with whether their content has been copied yet.
+
+  Attachments are documents that go with the dataset, such as a README or the processing scripts.
+
+  - **Drafts:** listed like any other.
+  - **Link datasets:** listed like any other.
+
+  **Access:** public.
+  """
+  if await session.get(Dataset, dataset_id) is None:
+    raise not_found("Dataset", dataset_id)
+  query = select(Attachment).where(Attachment.dataset_id == dataset_id).order_by(col(Attachment.path))
+  return list((await session.exec(query)).all())
+
+
+@router.post(
+  "/{dataset_id}/attachments",
+  response_model=AttachmentRead,
+  status_code=201,
+  summary="Attach a file of the dataset's git repository",
+  dependencies=REQUIRE_EDITOR,
+  responses={
+    **EDITOR_RESPONSES,
+    201: {"description": "The file was attached.", "content": {"application/json": {"example": PENDING_ATTACHMENT_EXAMPLE}}},
+    **NOT_FOUND_RESPONSE,
+    409: {
+      "model": ErrorResponse,
+      "description": "The file is already attached to the dataset.",
+      "content": {
+        "application/json": {"example": {"detail": "notes/events.csv is already attached to dataset 123 (attachment 42)", "code": "already_attached"}}
+      },
+    },
+    422: {
+      "model": ErrorResponse,
+      "description": "The path isn't in the repository listing, or the request is invalid.",
+      "content": {
+        "application/json": {
+          "examples": {
+            "not_in_repository": {
+              "summary": "The path isn't in the repository listing",
+              "value": {
+                "detail": "notes/event.csv is not in the repository of dataset 123. List the repository to see its current files.",
+                "code": "not_in_repository",
+              },
+            },
+            "wrong_type": {
+              "summary": "A field has the wrong type",
+              "value": {"detail": "path: Input should be a valid string", "code": "validation_error"},
+            },
+          }
+        }
+      },
+    },
+  },
+)
+async def add_attachment(dataset_id: int, data: Annotated[AttachmentCreate, Body(examples=[{"path": "notes/events.csv"}])], session: SessionDep):
+  """
+  Attaches a file of the dataset's git repository to the dataset. The path must be in the repository listing.
+
+  The new attachment is `pending` and its content is copied by the next `attachment_pull` job.
+  Attaching a file doesn't change the dataset's `version`.
+
+  - **Drafts:** files can be attached as usual.
+  - **Link datasets** can have attachments too.
+
+  **Access:** user (own datasets) or owner.
+  """
+  # Locked, so two requests for the same file can't both pass the check below, and the listing can't be replaced meanwhile
+  if await session.get(Dataset, dataset_id, with_for_update=True) is None:
+    raise not_found("Dataset", dataset_id)
+
+  listed = select(RepositoryFile.id).where(RepositoryFile.dataset_id == dataset_id, RepositoryFile.path == data.path)
+  if (await session.exec(listed)).first() is None:
+    raise ApiError(
+      422, "not_in_repository", f"{data.path} is not in the repository of dataset {dataset_id}. List the repository to see its current files."
+    )
+
+  existing = (await session.exec(select(Attachment).where(Attachment.dataset_id == dataset_id, Attachment.path == data.path))).first()
+  if existing is not None:
+    raise ApiError(409, "already_attached", f"{data.path} is already attached to dataset {dataset_id} (attachment {existing.id})")
+
+  attachment = Attachment(dataset_id=dataset_id, path=data.path)
+  session.add(attachment)
+  await session.commit()
+  await session.refresh(attachment)
+  return attachment
+
+
+@router.delete(
+  "/{dataset_id}/attachments/{attachment_id}",
+  status_code=204,
+  summary="Remove an attachment",
+  dependencies=REQUIRE_EDITOR,
+  responses={**EDITOR_RESPONSES, 204: {"description": "The attachment was removed."}, **NOT_FOUND_RESPONSE},
+)
+async def delete_attachment(dataset_id: int, attachment_id: int, session: SessionDep):
+  """
+  Removes a file from the dataset's attachments. It stays in the git repository and can be attached again.
+
+  **Access:** user (own datasets) or owner.
+  """
+  attachment = await session.get(Attachment, attachment_id)
+  if attachment is None or attachment.dataset_id != dataset_id:
+    raise not_found("Attachment", attachment_id)
+  await session.delete(attachment)
+  await session.commit()
